@@ -20,7 +20,7 @@ use tracing_subscriber::{
 use crate::common::windows::WindowExtWindows;
 use crate::{
   app_settings::AppSettings,
-  asset_server::setup_asset_server,
+  asset_server::ensure_asset_server,
   cli::{Cli, CliCommand, MonitorType, QueryArgs},
   marketplace_installer::MarketplaceInstaller,
   monitor_state::MonitorState,
@@ -202,7 +202,7 @@ async fn start_app(app: &mut tauri::App, cli: Cli) -> anyhow::Result<()> {
   setup_single_instance(app, widget_factory.clone())?;
 
   // Start the asset server.
-  setup_asset_server().await?;
+  ensure_asset_server().await?;
 
   // Prevent windows from showing up in the dock on MacOS.
   #[cfg(target_os = "macos")]

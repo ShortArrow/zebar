@@ -41,8 +41,9 @@ struct TokenAccess {
 static ASSET_SERVER: LazyLock<AssetServer> =
   LazyLock::new(|| AssetServer::new(ASSET_SERVER_PORT));
 
-pub async fn setup_asset_server() -> anyhow::Result<()> {
-  ASSET_SERVER.start().await
+/// Starts the asset server unless it is already running.
+pub async fn ensure_asset_server() -> anyhow::Result<()> {
+  ASSET_SERVER.ensure_running().await
 }
 
 /// A localhost asset server on a fixed port, run as a background task.
@@ -61,13 +62,20 @@ impl AssetServer {
     }
   }
 
-  /// Starts the server in the background.
+  /// Starts the server in the background unless it is already running.
   ///
   /// Binding the port happens in the background task, so a port that is
-  /// already in use is logged by that task rather than returned here.
-  async fn start(&self) -> anyhow::Result<()> {
-    let handle = launch(self.port).await?;
-    *self.task.lock().await = Some(handle);
+  /// already in use is logged by that task rather than returned here; the
+  /// task then ends, and the next call starts the server again.
+  async fn ensure_running(&self) -> anyhow::Result<()> {
+    let mut task = self.task.lock().await;
+
+    let is_running = task.as_ref().is_some_and(|task| !task.is_finished());
+
+    if !is_running {
+      *task = Some(launch(self.port).await?);
+    }
+
     Ok(())
   }
 }
@@ -267,5 +275,80 @@ impl<'r> FromRequest<'r> for ServerToken {
         anyhow::anyhow!("Missing token for accessing directory."),
       )),
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use std::{net::TcpListener, time::Duration};
+
+  use tokio::{
+    net::TcpStream,
+    time::{sleep, Instant},
+  };
+
+  use super::AssetServer;
+
+  fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0")
+      .unwrap()
+      .local_addr()
+      .unwrap()
+      .port()
+  }
+
+  async fn accepts_connections(port: u16) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+      if TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
+        return true;
+      }
+      sleep(Duration::from_millis(100)).await;
+    }
+    false
+  }
+
+  async fn wait_until_stopped(server: &AssetServer) {
+    for _ in 0..50 {
+      let stopped = server
+        .task
+        .lock()
+        .await
+        .as_ref()
+        .is_some_and(|task| task.is_finished());
+      if stopped {
+        return;
+      }
+      sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the asset server task did not stop");
+  }
+
+  #[tokio::test(flavor = "multi_thread")]
+  async fn ensure_running_starts_again_after_the_port_was_taken() {
+    let holder = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = holder.local_addr().unwrap().port();
+    let server = AssetServer::new(port);
+
+    server.ensure_running().await.unwrap();
+    wait_until_stopped(&server).await;
+    drop(holder);
+    server.ensure_running().await.unwrap();
+
+    assert!(accepts_connections(port).await);
+  }
+
+  #[tokio::test(flavor = "multi_thread")]
+  async fn ensure_running_keeps_a_running_server() {
+    let port = free_port();
+    let server = AssetServer::new(port);
+
+    server.ensure_running().await.unwrap();
+    assert!(accepts_connections(port).await);
+    server.ensure_running().await.unwrap();
+    sleep(Duration::from_millis(500)).await;
+
+    let task = server.task.lock().await;
+    assert!(!task.as_ref().unwrap().is_finished());
   }
 }
