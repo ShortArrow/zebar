@@ -12,7 +12,10 @@ use rocket::{
   response::{self, Redirect, Responder, Response},
   Request,
 };
-use tokio::{sync::Mutex, task};
+use tokio::{
+  sync::Mutex,
+  task::{self, JoinHandle},
+};
 use uuid::Uuid;
 
 use crate::common::{glob_util, PathExt};
@@ -34,7 +37,42 @@ struct TokenAccess {
   file_patterns: Vec<String>,
 }
 
+/// The asset server that widgets load their files from.
+static ASSET_SERVER: LazyLock<AssetServer> =
+  LazyLock::new(|| AssetServer::new(ASSET_SERVER_PORT));
+
 pub async fn setup_asset_server() -> anyhow::Result<()> {
+  ASSET_SERVER.start().await
+}
+
+/// A localhost asset server on a fixed port, run as a background task.
+struct AssetServer {
+  port: u16,
+
+  /// The task running the server, once it has been started.
+  task: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl AssetServer {
+  fn new(port: u16) -> Self {
+    Self {
+      port,
+      task: Mutex::new(None),
+    }
+  }
+
+  /// Starts the server in the background.
+  ///
+  /// Binding the port happens in the background task, so a port that is
+  /// already in use is logged by that task rather than returned here.
+  async fn start(&self) -> anyhow::Result<()> {
+    let handle = launch(self.port).await?;
+    *self.task.lock().await = Some(handle);
+    Ok(())
+  }
+}
+
+async fn launch(port: u16) -> anyhow::Result<JoinHandle<()>> {
   // Disable Rocket's built-in signal handling (`ctrlc` and Unix
   // `signals`). By default Rocket listens for SIGTERM/SIGINT and
   // performs a graceful HTTP-server shutdown — but because the signal
@@ -46,7 +84,7 @@ pub async fn setup_asset_server() -> anyhow::Result<()> {
   // OS default (process termination), which is the desired behavior
   // when Zebar is managed by an external process (e.g. GlazeWM).
   let figment = rocket::Config::figment()
-    .merge(("port", ASSET_SERVER_PORT))
+    .merge(("port", port))
     .merge(("shutdown.ctrlc", false));
 
   #[cfg(unix)]
@@ -62,13 +100,11 @@ pub async fn setup_asset_server() -> anyhow::Result<()> {
   })?;
 
   // Now launch it in the background.
-  task::spawn(async move {
+  Ok(task::spawn(async move {
     if let Err(err) = rocket.launch().await {
       error!("Asset server failed during runtime: {:?}", err);
     }
-  });
-
-  Ok(())
+  }))
 }
 
 pub async fn create_init_url(
