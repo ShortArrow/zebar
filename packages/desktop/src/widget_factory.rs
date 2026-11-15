@@ -24,7 +24,7 @@ use crate::common::macos::WindowExtMacOs;
 #[cfg(target_os = "windows")]
 use crate::common::windows::{remove_app_bar, WindowExtWindows};
 use crate::{
-  app_settings::AppSettings,
+  app_settings::{AppSettings, StartupConfig},
   asset_server::create_init_url,
   common::PathExt,
   monitor_state::{Monitor, MonitorState},
@@ -65,6 +65,9 @@ pub struct WidgetFactory {
 
   /// Map of widget ID's to their states.
   widget_states: Arc<Mutex<HashMap<String, WidgetState>>>,
+
+  /// Startup presets that failed to open, retried on the next reload.
+  failed_startup_configs: Mutex<Vec<StartupConfig>>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -179,6 +182,7 @@ impl WidgetFactory {
       monitor_state,
       widget_count: Arc::new(AtomicU32::new(0)),
       widget_states: Arc::new(Mutex::new(HashMap::new())),
+      failed_startup_configs: Mutex::new(Vec::new()),
     }
   }
 
@@ -580,24 +584,44 @@ impl WidgetFactory {
   }
 
   /// Opens presets that are configured to be launched on startup.
+  ///
+  /// Presets that fail to open are kept for `retry_failed_startup`.
   pub async fn startup(&self) -> anyhow::Result<()> {
     let startup_configs = self.app_settings.startup_configs().await;
+    self.start_startup_configs(startup_configs).await;
+    Ok(())
+  }
 
+  /// Opens the startup presets that failed to open last time, e.g.
+  /// because the webview could not be created while Zebar launched.
+  pub async fn retry_failed_startup(&self) {
+    let failed_configs =
+      std::mem::take(&mut *self.failed_startup_configs.lock().await);
+    self.start_startup_configs(failed_configs).await;
+  }
+
+  async fn start_startup_configs(
+    &self,
+    startup_configs: Vec<StartupConfig>,
+  ) {
     for startup_config in startup_configs {
       if let Err(err) = self
         .start_widget_by_id(
           &startup_config.pack,
           &startup_config.widget,
-          &WidgetOpenOptions::Preset(startup_config.preset),
+          &WidgetOpenOptions::Preset(startup_config.preset.clone()),
           false,
         )
         .await
       {
         tracing::error!("Failed to start widget on startup: {:?}", err);
+        self
+          .failed_startup_configs
+          .lock()
+          .await
+          .push(startup_config);
       }
     }
-
-    Ok(())
   }
 
   fn initialization_script(

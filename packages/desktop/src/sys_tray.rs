@@ -19,6 +19,7 @@ use tracing::{error, info};
 
 use crate::{
   app_settings::{AppSettings, StartupConfig, VERSION_NUMBER},
+  asset_server::ensure_asset_server,
   widget_factory::{WidgetFactory, WidgetOpenOptions, WidgetState},
   widget_pack::{WidgetConfig, WidgetPack, WidgetPackManager},
 };
@@ -351,7 +352,13 @@ impl SysTray {
           // TODO: Error handling.
           let _ = app_settings.reload().await;
           let _ = widget_pack_manager.reload().await;
-          widget_factory.relaunch_all().await
+
+          // Widgets load their files from the asset server, so it is
+          // started again if it failed while Zebar launched.
+          let server_res = ensure_asset_server().await;
+          let relaunch_res = widget_factory.relaunch_all().await;
+          widget_factory.retry_failed_startup().await;
+          server_res.and(relaunch_res)
         }
         MenuEvent::OpenSettings => {
           Self::open_settings_window(&app_handle, SettingsRoute::Index)
