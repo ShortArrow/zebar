@@ -357,7 +357,6 @@ impl SysTray {
           // started again if it failed while Zebar launched.
           let server_res = ensure_asset_server().await;
           let relaunch_res = widget_factory.relaunch_all().await;
-          widget_factory.retry_failed_startup().await;
           server_res.and(relaunch_res)
         }
         MenuEvent::OpenSettings => {
