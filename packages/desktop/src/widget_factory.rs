@@ -1,5 +1,6 @@
 use std::{
   collections::HashMap,
+  future::Future,
   path::PathBuf,
   sync::{
     atomic::{AtomicU32, Ordering},
@@ -24,7 +25,7 @@ use crate::common::macos::WindowExtMacOs;
 #[cfg(target_os = "windows")]
 use crate::common::windows::{remove_app_bar, WindowExtWindows};
 use crate::{
-  app_settings::{AppSettings, StartupConfig},
+  app_settings::AppSettings,
   asset_server::create_init_url,
   common::PathExt,
   monitor_state::{Monitor, MonitorState},
@@ -66,8 +67,16 @@ pub struct WidgetFactory {
   /// Map of widget ID's to their states.
   widget_states: Arc<Mutex<HashMap<String, WidgetState>>>,
 
-  /// Startup presets that failed to open, retried on the next reload.
-  failed_startup_configs: Mutex<Vec<StartupConfig>>,
+  /// Widgets that failed to open, opened again by `relaunch_all`.
+  failed_launches: Mutex<Vec<WidgetLaunch>>,
+}
+
+/// What it takes to open a widget again.
+#[derive(Clone, Debug, PartialEq)]
+struct WidgetLaunch {
+  pack_id: String,
+  widget_name: String,
+  open_options: WidgetOpenOptions,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -182,7 +191,7 @@ impl WidgetFactory {
       monitor_state,
       widget_count: Arc::new(AtomicU32::new(0)),
       widget_states: Arc::new(Mutex::new(HashMap::new())),
-      failed_startup_configs: Mutex::new(Vec::new()),
+      failed_launches: Mutex::new(Vec::new()),
     }
   }
 
@@ -585,43 +594,47 @@ impl WidgetFactory {
 
   /// Opens presets that are configured to be launched on startup.
   ///
-  /// Presets that fail to open are kept for `retry_failed_startup`.
+  /// Presets that fail to open are opened again by `relaunch_all`.
   pub async fn startup(&self) -> anyhow::Result<()> {
-    let startup_configs = self.app_settings.startup_configs().await;
-    self.start_startup_configs(startup_configs).await;
+    let launches = self
+      .app_settings
+      .startup_configs()
+      .await
+      .into_iter()
+      .map(|startup_config| WidgetLaunch {
+        pack_id: startup_config.pack,
+        widget_name: startup_config.widget,
+        open_options: WidgetOpenOptions::Preset(startup_config.preset),
+      })
+      .collect();
+
+    self.launch_and_keep_failed(launches).await;
     Ok(())
   }
 
-  /// Opens the startup presets that failed to open last time, e.g.
-  /// because the webview could not be created while Zebar launched.
-  pub async fn retry_failed_startup(&self) {
-    let failed_configs =
-      std::mem::take(&mut *self.failed_startup_configs.lock().await);
-    self.start_startup_configs(failed_configs).await;
-  }
-
-  async fn start_startup_configs(
+  /// Opens the given widgets, and keeps the ones that fail to open (e.g.
+  /// because the webview could not be created) for `relaunch_all`.
+  ///
+  /// Returns how many failed.
+  async fn launch_and_keep_failed(
     &self,
-    startup_configs: Vec<StartupConfig>,
-  ) {
-    for startup_config in startup_configs {
-      if let Err(err) = self
+    launches: Vec<WidgetLaunch>,
+  ) -> usize {
+    let failed = launch_each(launches, |launch| async move {
+      self
         .start_widget_by_id(
-          &startup_config.pack,
-          &startup_config.widget,
-          &WidgetOpenOptions::Preset(startup_config.preset.clone()),
+          &launch.pack_id,
+          &launch.widget_name,
+          &launch.open_options,
           false,
         )
         .await
-      {
-        tracing::error!("Failed to start widget on startup: {:?}", err);
-        self
-          .failed_startup_configs
-          .lock()
-          .await
-          .push(startup_config);
-      }
-    }
+    })
+    .await;
+
+    let failed_count = failed.len();
+    add_missing(&mut *self.failed_launches.lock().await, failed);
+    failed_count
   }
 
   fn initialization_script(
@@ -825,12 +838,23 @@ impl WidgetFactory {
     Ok(())
   }
 
-  /// Relaunches all currently open widgets.
+  /// Relaunches all currently open widgets, and opens the widgets that
+  /// failed to open earlier.
   pub async fn relaunch_all(&self) -> anyhow::Result<()> {
+    let failed_earlier =
+      std::mem::take(&mut *self.failed_launches.lock().await);
+
     let widget_ids =
       { self.widget_states.lock().await.keys().cloned().collect() };
 
-    self.relaunch_by_ids(&widget_ids).await
+    let relaunch_res = self.relaunch_by_ids(&widget_ids).await;
+    let failed_again = self.launch_and_keep_failed(failed_earlier).await;
+
+    if failed_again > 0 {
+      bail!("{} widget(s) failed to open again.", failed_again);
+    }
+
+    relaunch_res
   }
 
   /// Relaunches widgets with the given widget ID's.
@@ -861,6 +885,8 @@ impl WidgetFactory {
         .collect::<Vec<_>>()
     };
 
+    // Every old window is closed before any is opened, so that a widget
+    // that fails to open leaves no window behind without a state.
     for widget_state in &changed_states {
       info!(
         "Relaunching widget {} from {} (#{}).",
@@ -868,15 +894,24 @@ impl WidgetFactory {
       );
 
       let _ = self.stop_by_id(&widget_state.id);
+    }
 
-      self
-        .start_widget_by_id(
-          &widget_state.pack_id,
-          &widget_state.name,
-          &widget_state.open_options,
-          false,
-        )
-        .await?;
+    let launches = changed_states
+      .into_iter()
+      .map(|widget_state| WidgetLaunch {
+        pack_id: widget_state.pack_id,
+        widget_name: widget_state.name,
+        open_options: widget_state.open_options,
+      })
+      .collect();
+
+    let failed_count = self.launch_and_keep_failed(launches).await;
+
+    if failed_count > 0 {
+      bail!(
+        "{} widget(s) failed to relaunch and are kept for the next one.",
+        failed_count
+      );
     }
 
     Ok(())
@@ -927,5 +962,98 @@ impl WidgetFactory {
   /// Returns a widget state by its widget ID.
   pub async fn state_by_id(&self, widget_id: &str) -> Option<WidgetState> {
     self.widget_states.lock().await.get(widget_id).cloned()
+  }
+}
+
+/// Runs `launch` for each item in order, and returns the items it failed
+/// for. A failure does not stop the items after it.
+async fn launch_each<T, F, Fut>(items: Vec<T>, mut launch: F) -> Vec<T>
+where
+  T: Clone,
+  F: FnMut(T) -> Fut,
+  Fut: Future<Output = anyhow::Result<()>>,
+{
+  let mut failed = Vec::new();
+
+  for item in items {
+    if let Err(err) = launch(item.clone()).await {
+      error!("Failed to open widget: {:?}", err);
+      failed.push(item);
+    }
+  }
+
+  failed
+}
+
+/// Adds the items that `list` does not hold yet, in their order.
+fn add_missing<T: PartialEq>(list: &mut Vec<T>, items: Vec<T>) {
+  for item in items {
+    if !list.contains(&item) {
+      list.push(item);
+    }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use std::sync::Mutex;
+
+  use anyhow::bail;
+
+  use super::{add_missing, launch_each};
+
+  /// Opens every widget except "bar", and records what it opened.
+  async fn open_all_but_bar(
+    names: Vec<&'static str>,
+  ) -> (Vec<&'static str>, Vec<&'static str>) {
+    let opened = Mutex::new(Vec::new());
+
+    let failed = launch_each(names, |name| {
+      let opened = &opened;
+      async move {
+        if name == "bar" {
+          bail!("failed to create webview");
+        }
+        opened.lock().unwrap().push(name);
+        Ok(())
+      }
+    })
+    .await;
+
+    (opened.into_inner().unwrap(), failed)
+  }
+
+  #[tokio::test]
+  async fn a_widget_that_fails_to_open_does_not_stop_the_ones_after_it() {
+    let (opened, _) =
+      open_all_but_bar(vec!["bar", "stats", "launcher"]).await;
+
+    assert_eq!(opened, vec!["stats", "launcher"]);
+  }
+
+  #[tokio::test]
+  async fn the_widgets_that_failed_to_open_are_returned() {
+    let (_, failed) =
+      open_all_but_bar(vec!["stats", "bar", "launcher"]).await;
+
+    assert_eq!(failed, vec!["bar"]);
+  }
+
+  #[tokio::test]
+  async fn nothing_is_returned_when_every_widget_opens() {
+    let (opened, failed) =
+      open_all_but_bar(vec!["stats", "launcher"]).await;
+
+    assert_eq!(opened, vec!["stats", "launcher"]);
+    assert!(failed.is_empty());
+  }
+
+  #[test]
+  fn a_widget_already_kept_for_retry_is_not_kept_twice() {
+    let mut kept = vec!["bar"];
+
+    add_missing(&mut kept, vec!["bar", "stats", "stats"]);
+
+    assert_eq!(kept, vec!["bar", "stats"]);
   }
 }
