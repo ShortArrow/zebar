@@ -33,12 +33,16 @@ use crate::{
   },
 };
 
+#[cfg(test)]
+mod app_commands;
 mod app_settings;
 mod asset_server;
 mod cli;
 mod commands;
 mod common;
 mod config_migration;
+#[cfg(test)]
+mod ipc_acl_tests;
 mod marketplace_installer;
 mod monitor_state;
 mod providers;
