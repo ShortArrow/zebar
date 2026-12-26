@@ -13,7 +13,8 @@ use crate::app_commands::APP_COMMANDS;
 /// Origin the asset server serves widgets from.
 const WIDGET_ORIGIN: &str = "http://127.0.0.1:6124/";
 
-/// Origin of the bundled settings UI. Tauri serves it over HTTP on Windows.
+/// Origin of the bundled settings UI. Tauri serves it over HTTP on
+/// Windows.
 #[cfg(windows)]
 const SETTINGS_ORIGIN: &str = "http://tauri.localhost/";
 #[cfg(not(windows))]
