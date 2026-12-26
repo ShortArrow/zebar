@@ -34,8 +34,8 @@
   },
   "devDependencies": {
     "@types/luxon": "3.4.2",
-    "esbuild": "0.20.0",
-    "tsup": "8.0.2",
+    "esbuild": "0.27.7",
+    "tsup": "8.5.1",
     "typescript": "5.3.3"
   }
 }
