@@ -182,6 +182,25 @@ mod tests {
   }
 
   #[test]
+  fn empty_existing_directory_is_refused_and_stays_empty() {
+    let root = scratch_dir("empty");
+    let dest_dir = root.join("pack");
+
+    fs::create_dir_all(&dest_dir).unwrap();
+
+    let result = instantiate_template(
+      &pack_template(&root),
+      &dest_dir,
+      &pack_context(),
+    );
+
+    let message = result.unwrap_err().to_string();
+    assert!(message.contains(&dest_dir.display().to_string()));
+    assert!(message.contains("Choose another name."));
+    assert_eq!(fs::read_dir(&dest_dir).unwrap().count(), 0);
+  }
+
+  #[test]
   fn existing_directory_is_refused_and_left_as_it_was() {
     let root = scratch_dir("existing");
     let dest_dir = root.join("pack");
