@@ -12,12 +12,13 @@ import {
   TableCell,
   AlertDialogTrigger,
   AlertDialog,
+  toaster,
 } from '@glzr/components';
 import { useNavigate, useParams } from '@solidjs/router';
 import { IconPlus, IconTrash } from '@tabler/icons-solidjs';
 import { createMemo, Show } from 'solid-js';
 
-import { AppBreadcrumbs, useUserPacks } from '~/common';
+import { AppBreadcrumbs, CreateWidgetArgs, useUserPacks } from '~/common';
 import { CreateWidgetDialog, DeleteWidgetDialog } from './dialogs';
 import { WidgetPackForm } from './WidgetPackForm';
 
@@ -33,6 +34,18 @@ export function WidgetPackPage() {
   const isMarketplacePack = createMemo(
     () => selectedPack()?.type === 'marketplace',
   );
+
+  async function onCreateWidget(args: CreateWidgetArgs) {
+    try {
+      await userPacks.createWidget(args);
+    } catch (err) {
+      toaster.show({
+        title: 'The widget was not created.',
+        description: String(err),
+        variant: 'destructive',
+      });
+    }
+  }
 
   return (
     <div class="container mx-auto pt-3.5 pb-32">
@@ -75,7 +88,7 @@ export function WidgetPackPage() {
                 </DialogTrigger>
                 <CreateWidgetDialog
                   packId={selectedPack().id}
-                  onSubmit={userPacks.createWidget}
+                  onSubmit={onCreateWidget}
                 />
               </Dialog>
             </div>
