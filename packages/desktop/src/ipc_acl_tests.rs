@@ -2,7 +2,7 @@
 //! compiled into the app.
 
 use tauri::{
-  ipc::{CallbackFn, InvokeBody},
+  ipc::{CallbackFn, InvokeBody, InvokeResponseBody},
   test::{get_ipc_response, mock_builder, MockRuntime, INVOKE_KEY},
   webview::InvokeRequest,
   App, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
@@ -84,11 +84,11 @@ fn settings_window(app: &App<MockRuntime>) -> WebviewWindow<MockRuntime> {
   .expect("Failed to build the settings window.")
 }
 
-fn is_allowed(
+fn response(
   window: &WebviewWindow<MockRuntime>,
   origin: &str,
   command: &str,
-) -> bool {
+) -> Result<InvokeResponseBody, serde_json::Value> {
   get_ipc_response(
     window,
     InvokeRequest {
@@ -101,7 +101,26 @@ fn is_allowed(
       invoke_key: INVOKE_KEY.to_string(),
     },
   )
-  .is_ok()
+}
+
+fn is_allowed(
+  window: &WebviewWindow<MockRuntime>,
+  origin: &str,
+  command: &str,
+) -> bool {
+  response(window, origin, command).is_ok()
+}
+
+/// Whether the ACL rejected the command. A command the ACL lets through
+/// can still fail later, for example on the arguments it was given.
+fn is_rejected_by_acl(
+  window: &WebviewWindow<MockRuntime>,
+  origin: &str,
+  command: &str,
+) -> bool {
+  response(window, origin, command)
+    .err()
+    .is_some_and(|error| error.to_string().contains("not allowed"))
 }
 
 fn allowed_commands(
@@ -149,6 +168,33 @@ fn widget_window_on_another_origin_calls_no_command() {
   let window = widget_window(&app);
 
   assert!(allowed_commands(&window, "https://example.com/").is_empty());
+}
+
+#[test]
+fn widget_calls_the_window_and_event_commands_packs_rely_on() {
+  let app = app_with_real_capabilities();
+  let window = widget_window(&app);
+
+  for command in [
+    "plugin:window|set_effects",
+    "plugin:window|hide",
+    "plugin:window|close",
+    "plugin:window|outer_size",
+    "plugin:event|listen",
+    "plugin:event|unlisten",
+    "plugin:event|emit",
+  ] {
+    assert!(
+      !is_rejected_by_acl(&window, WIDGET_ORIGIN, command),
+      "{command} should be allowed"
+    );
+  }
+
+  assert!(is_rejected_by_acl(
+    &window,
+    WIDGET_ORIGIN,
+    "plugin:window|set_fullscreen"
+  ));
 }
 
 #[test]
