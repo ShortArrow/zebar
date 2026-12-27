@@ -62,6 +62,34 @@ pub fn copy_dir_all(
   })
 }
 
+/// Copies a template directory to `dest_dir`, then renders every file
+/// with a `.tera` extension and drops that extension from its name.
+pub fn instantiate_template(
+  template_dir: &Path,
+  dest_dir: &Path,
+  context: &tera::Context,
+) -> anyhow::Result<()> {
+  copy_dir_all(template_dir, dest_dir, false)?;
+
+  visit_deep(dest_dir, &mut |entry| {
+    if let Some(file_name) = entry.file_name().to_str() {
+      if file_name.ends_with(".tera") {
+        let path = entry.path();
+
+        if let Ok(contents) = fs::read_to_string(&path) {
+          if let Ok(result) = tera::Tera::one_off(&contents, context, true)
+          {
+            let _ = fs::write(&path, result);
+          }
+
+          let file_name = file_name.replace(".tera", "");
+          let _ = fs::rename(&path, path.with_file_name(file_name));
+        }
+      }
+    }
+  })
+}
+
 /// Recursively visit files in a directory.
 ///
 /// The callback is invoked for each entry in the directory.
