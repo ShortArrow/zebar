@@ -64,11 +64,21 @@ pub fn copy_dir_all(
 
 /// Copies a template directory to `dest_dir`, then renders every file
 /// with a `.tera` extension and drops that extension from its name.
+///
+/// Returns an error and writes nothing if `dest_dir` already exists, as
+/// rendering would replace the files there that share a template's name.
 pub fn instantiate_template(
   template_dir: &Path,
   dest_dir: &Path,
   context: &tera::Context,
 ) -> anyhow::Result<()> {
+  if dest_dir.exists() {
+    anyhow::bail!(
+      "{} already exists. Choose another name.",
+      dest_dir.display()
+    );
+  }
+
   copy_dir_all(template_dir, dest_dir, false)?;
 
   visit_deep(dest_dir, &mut |entry| {
@@ -115,4 +125,85 @@ where
   }
 
   Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+  use std::path::PathBuf;
+
+  use super::*;
+
+  /// Creates an empty directory for one test and returns its path.
+  fn scratch_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+      "zebar-fs-util-{}-{}",
+      std::process::id(),
+      name
+    ));
+
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+  }
+
+  /// Writes a template with one rendered file and returns its path.
+  fn pack_template(root: &Path) -> PathBuf {
+    let template_dir = root.join("template");
+
+    fs::create_dir_all(&template_dir).unwrap();
+    fs::write(template_dir.join("zpack.json.tera"), "{{ PACK_NAME }}")
+      .unwrap();
+    template_dir
+  }
+
+  fn pack_context() -> tera::Context {
+    let mut context = tera::Context::new();
+    context.insert("PACK_NAME", "new-pack");
+    context
+  }
+
+  #[test]
+  fn template_is_rendered_into_a_new_directory() {
+    let root = scratch_dir("new");
+    let dest_dir = root.join("pack");
+
+    instantiate_template(
+      &pack_template(&root),
+      &dest_dir,
+      &pack_context(),
+    )
+    .unwrap();
+
+    assert_eq!(
+      fs::read_to_string(dest_dir.join("zpack.json")).unwrap(),
+      "new-pack"
+    );
+    assert!(!dest_dir.join("zpack.json.tera").exists());
+  }
+
+  #[test]
+  fn existing_directory_is_refused_and_left_as_it_was() {
+    let root = scratch_dir("existing");
+    let dest_dir = root.join("pack");
+
+    fs::create_dir_all(&dest_dir).unwrap();
+    fs::write(dest_dir.join("zpack.json"), "the user's pack").unwrap();
+    fs::write(dest_dir.join("notes.tera"), "{{ PACK_NAME }}").unwrap();
+
+    let result = instantiate_template(
+      &pack_template(&root),
+      &dest_dir,
+      &pack_context(),
+    );
+
+    assert!(result.is_err());
+    assert_eq!(
+      fs::read_to_string(dest_dir.join("zpack.json")).unwrap(),
+      "the user's pack"
+    );
+    assert_eq!(
+      fs::read_to_string(dest_dir.join("notes.tera")).unwrap(),
+      "{{ PACK_NAME }}"
+    );
+  }
 }
