@@ -1,0 +1,31 @@
+/// Names of the commands the app registers with Tauri.
+///
+/// The build script declares these in the app's ACL manifest, which
+/// generates an `allow-<command>` permission for each. A window can call a
+/// command only when one of its capabilities in `capabilities/` lists that
+/// permission.
+pub const APP_COMMANDS: &[&str] = &[
+  "widget_packs",
+  "widget_states",
+  "start_widget",
+  "start_widget_preset",
+  "stop_widget_preset",
+  "update_widget_config",
+  "create_widget_pack",
+  "update_widget_pack",
+  "delete_widget_pack",
+  "create_widget_config",
+  "delete_widget_config",
+  "listen_provider",
+  "unlisten_provider",
+  "call_provider_function",
+  "install_widget_pack",
+  "start_preview_widget",
+  "stop_all_preview_widgets",
+  "set_always_on_top",
+  "set_skip_taskbar",
+  "shell_exec",
+  "shell_spawn",
+  "shell_write",
+  "shell_kill",
+];
