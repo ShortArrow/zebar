@@ -220,7 +220,9 @@ export function UserPacksProvider(props: { children: JSX.Element }) {
   async function deleteWidget(packId: string, widgetName: string) {
     await invoke<void>('delete_widget_config', { packId, widgetName });
 
-    mutatePacks(packs => packs && withoutWidget(packs, widgetName));
+    mutatePacks(
+      packs => packs && withoutWidget(packs, packId, widgetName),
+    );
   }
 
   const store: UserPacksContextState = {
