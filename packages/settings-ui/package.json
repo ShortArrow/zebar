@@ -6,7 +6,8 @@
   "scripts": {
     "build": "cross-env VITE_API_URL=https://api.glzr.io vite build",
     "dev": "cross-env VITE_API_URL=https://api.glzr.io vite",
-    "dev:local": "cross-env VITE_API_URL=http://localhost:3000 vite"
+    "dev:local": "cross-env VITE_API_URL=http://localhost:3000 vite",
+    "test": "node --test \"src/**/*.test.mjs\""
   },
   "dependencies": {
     "@glzr/components": "1.2.0",
