@@ -12,7 +12,9 @@ use tokio::sync::{broadcast, Mutex};
 
 use crate::{
   app_settings::{AppSettings, VERSION_NUMBER},
-  common::{read_and_parse_json, LengthValue, PathExt},
+  common::{
+    instantiate_template, read_and_parse_json, LengthValue, PathExt,
+  },
   marketplace_installer::{MarketplaceInstaller, MarketplacePackMetadata},
 };
 
@@ -597,7 +599,33 @@ impl WidgetPackManager {
     &self,
     args: CreateWidgetPackArgs,
   ) -> anyhow::Result<WidgetPack> {
-    let pack_dir = self.app_settings.config_dir.join(&args.name);
+    let template_dir =
+      self.app_settings.template_dir(Path::new("pack-template"))?;
+
+    let mut widget_packs = self.widget_packs.lock().await;
+
+    let pack = Self::create_pack_in(
+      &mut widget_packs,
+      &template_dir,
+      &self.app_settings.config_dir,
+      args,
+    )?;
+
+    // Broadcast the change.
+    let _ = self.widget_packs_change_tx.send(widget_packs.clone());
+
+    Ok(pack)
+  }
+
+  /// Creates a pack directory under `config_dir` from the template at
+  /// `template_dir` and adds the pack to `widget_packs`.
+  fn create_pack_in(
+    widget_packs: &mut HashMap<String, WidgetPack>,
+    template_dir: &Path,
+    config_dir: &Path,
+    args: CreateWidgetPackArgs,
+  ) -> anyhow::Result<WidgetPack> {
+    let pack_dir = config_dir.join(&args.name);
 
     let mut context = tera::Context::new();
     context.insert("PACK_NAME", &args.name);
@@ -607,11 +635,7 @@ impl WidgetPackManager {
     context.insert("REPOSITORY_URL", &args.repository_url);
     context.insert("ZEBAR_VERSION", &VERSION_NUMBER.to_string());
 
-    self.app_settings.init_template(
-      Path::new("pack-template"),
-      &pack_dir,
-      &context,
-    )?;
+    instantiate_template(template_dir, &pack_dir, &context)?;
 
     // Initialize git repository. Ignore errors (in case Git is not
     // installed).
@@ -622,14 +646,7 @@ impl WidgetPackManager {
 
     let pack = Self::read_widget_pack(&pack_dir.join("zpack.json"), None)?;
 
-    // Add the new widget pack to state.
-    {
-      let mut widget_packs = self.widget_packs.lock().await;
-      widget_packs.insert(pack.id.clone(), pack.clone());
-
-      // Broadcast the change.
-      let _ = self.widget_packs_change_tx.send(widget_packs.clone());
-    }
+    widget_packs.insert(pack.id.clone(), pack.clone());
 
     Ok(pack)
   }
@@ -640,8 +657,28 @@ impl WidgetPackManager {
     pack_id: &str,
     args: UpdateWidgetPackArgs,
   ) -> anyhow::Result<WidgetPack> {
-    let mut pack = self.find_custom_widget_pack(pack_id).await?;
-    let pack_id = pack.id.clone();
+    let mut widget_packs = self.widget_packs.lock().await;
+
+    let pack = Self::update_pack_in(&mut widget_packs, pack_id, args)?;
+
+    // Broadcast the change.
+    let _ = self.widget_packs_change_tx.send(widget_packs.clone());
+
+    Ok(pack)
+  }
+
+  /// Applies `args` to the custom pack `pack_id` in `widget_packs` and
+  /// writes the result to the pack's config file.
+  fn update_pack_in(
+    widget_packs: &mut HashMap<String, WidgetPack>,
+    pack_id: &str,
+    args: UpdateWidgetPackArgs,
+  ) -> anyhow::Result<WidgetPack> {
+    let mut pack = widget_packs
+      .get(pack_id)
+      .filter(|pack| pack.r#type == WidgetPackType::Custom)
+      .cloned()
+      .context(format!("Custom widget pack not found: {}", pack_id))?;
 
     // Update pack config fields.
     pack.config.name = args.name.clone().unwrap_or(pack.config.name);
@@ -661,18 +698,14 @@ impl WidgetPackManager {
       serde_json::to_string_pretty(&pack.config)? + "\n",
     )?;
 
-    let mut widget_packs = self.widget_packs.lock().await;
-
     // Update the pack ID and remove the old entry if a new name is
     // provided.
     if let Some(new_name) = args.name {
       pack.id = new_name;
-      widget_packs.remove(&pack_id);
+      widget_packs.remove(pack_id);
     }
 
-    // Broadcast the change.
     widget_packs.insert(pack.id.clone(), pack.clone());
-    let _ = self.widget_packs_change_tx.send(widget_packs.clone());
 
     Ok(pack)
   }

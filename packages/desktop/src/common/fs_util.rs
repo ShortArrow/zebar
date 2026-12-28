@@ -79,6 +79,12 @@ pub fn instantiate_template(
     );
   }
 
+  tracing::info!(
+    "Copying template from {} to {}",
+    template_dir.display(),
+    dest_dir.display()
+  );
+
   copy_dir_all(template_dir, dest_dir, false)?;
 
   visit_deep(dest_dir, &mut |entry| {

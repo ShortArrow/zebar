@@ -299,8 +299,19 @@ impl AppSettings {
     dest_dir: &Path,
     context: &tera::Context,
   ) -> anyhow::Result<()> {
-    // Resolve the full path to template directory.
-    let template_dir = self
+    instantiate_template(
+      &self.template_dir(template_path)?,
+      dest_dir,
+      context,
+    )
+  }
+
+  /// Returns the full path to a directory of the bundled templates.
+  pub fn template_dir(
+    &self,
+    template_path: &Path,
+  ) -> anyhow::Result<PathBuf> {
+    self
       .app_handle
       .path()
       .resolve(
@@ -312,15 +323,7 @@ impl AppSettings {
           "Unable to resolve {} template resource.",
           template_path.display()
         )
-      })?;
-
-    tracing::info!(
-      "Copying template from {} to {}",
-      template_dir.display(),
-      dest_dir.display()
-    );
-
-    instantiate_template(&template_dir, dest_dir, context)
+      })
   }
 
   /// Returns the path to the extracted marketplace pack directory.
