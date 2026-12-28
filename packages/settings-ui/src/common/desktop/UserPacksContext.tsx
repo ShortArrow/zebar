@@ -11,6 +11,8 @@ import { listen, type Event } from '@tauri-apps/api/event';
 import { createResource } from 'solid-js';
 import type { Widget, WidgetConfig, WidgetPack } from 'zebar';
 
+import { withoutWidget } from './pack-list';
+
 export type CreateWidgetPackArgs = {
   name: string;
   version: string;
@@ -218,15 +220,8 @@ export function UserPacksProvider(props: { children: JSX.Element }) {
   async function deleteWidget(packId: string, widgetName: string) {
     await invoke<void>('delete_widget_config', { packId, widgetName });
 
-    mutatePacks(packs =>
-      packs?.map(pack => {
-        return {
-          ...pack,
-          widgets: pack.widgets.filter(
-            widgetConfig => widgetConfig.name !== widgetName,
-          ),
-        };
-      }),
+    mutatePacks(
+      packs => packs && withoutWidget(packs, packId, widgetName),
     );
   }
 
