@@ -31,6 +31,12 @@ export function WidgetPackPage() {
     userPacks.allPacks()?.find(pack => pack.id === params.packId),
   );
 
+  const otherPackIds = createMemo(() =>
+    (userPacks.allPacks() ?? [])
+      .map(pack => pack.id)
+      .filter(id => id !== params.packId),
+  );
+
   const isMarketplacePack = createMemo(
     () => selectedPack()?.type === 'marketplace',
   );
@@ -63,6 +69,7 @@ export function WidgetPackPage() {
 
         <WidgetPackForm
           pack={selectedPack()}
+          takenNames={otherPackIds()}
           onChange={form => {
             if (form.isDirty() && !form.hasError()) {
               userPacks.updatePack(selectedPack().id, {

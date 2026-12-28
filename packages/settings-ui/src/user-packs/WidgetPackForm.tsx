@@ -21,6 +21,10 @@ export type WidgetPackFormData = Omit<
 
 export interface WidgetPackFormProps {
   pack: WidgetPack;
+
+  /** Names the pack cannot be renamed to. */
+  takenNames?: string[];
+
   disabled?: boolean;
   onChange?: (form: FormState<WidgetPackFormData>) => void;
 }
@@ -35,7 +39,14 @@ export function WidgetPackForm(props: WidgetPackFormProps) {
       previewImages: [],
       repositoryUrl: '',
     },
-    { schema: configSchemas.widgetPack },
+    {
+      schema: configSchemas.widgetPack.extend({
+        name: configSchemas.name.refine(
+          name => !props.takenNames?.includes(name),
+          'Another pack has this name.',
+        ),
+      }),
+    },
   );
 
   const [imagePaths] = createResource(
