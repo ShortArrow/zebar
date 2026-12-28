@@ -6,6 +6,7 @@ import {
   TabsContent,
   TabsList,
   TabsTrigger,
+  toaster,
 } from '@glzr/components';
 import { useNavigate } from '@solidjs/router';
 import { IconBrandGithub, IconFolderPlus } from '@tabler/icons-solidjs';
@@ -25,8 +26,16 @@ export function WidgetPacksPage() {
   const userPacks = useUserPacks();
 
   async function onCreatePack(args: CreateWidgetPackArgs) {
-    const newPack = await userPacks.createPack(args);
-    navigate(`/packs/${newPack.id}`);
+    try {
+      const newPack = await userPacks.createPack(args);
+      navigate(`/packs/${newPack.id}`);
+    } catch (err) {
+      toaster.show({
+        title: 'The pack was not created.',
+        description: String(err),
+        variant: 'destructive',
+      });
+    }
   }
 
   return (

@@ -10,7 +10,7 @@ use tauri::{path::BaseDirectory, AppHandle, Manager};
 use tokio::sync::{broadcast, Mutex};
 
 use crate::{
-  common::{copy_dir_all, read_and_parse_json, visit_deep, PathExt},
+  common::{instantiate_template, read_and_parse_json, PathExt},
   config_migration::apply_config_migrations,
   marketplace_installer::STARTER_PACK_ID,
 };
@@ -320,30 +320,7 @@ impl AppSettings {
       dest_dir.display()
     );
 
-    // Copy all template files.
-    copy_dir_all(&template_dir, dest_dir, false)?;
-
-    // Run Tera template engine on all files with a `.tera` extension.
-    visit_deep(dest_dir, &mut |entry| {
-      if let Some(file_name) = entry.file_name().to_str() {
-        if file_name.ends_with(".tera") {
-          let path = entry.path();
-
-          if let Ok(contents) = fs::read_to_string(&path) {
-            // Render the template using Tera.
-            if let Ok(result) =
-              tera::Tera::one_off(&contents, context, true)
-            {
-              let _ = fs::write(&path, result);
-            }
-
-            // Remove `.tera` extension from processed files.
-            let file_name = file_name.replace(".tera", "");
-            let _ = fs::rename(&path, path.with_file_name(file_name));
-          }
-        }
-      }
-    })
+    instantiate_template(&template_dir, dest_dir, context)
   }
 
   /// Returns the path to the extracted marketplace pack directory.
