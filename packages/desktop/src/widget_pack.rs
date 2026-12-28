@@ -625,6 +625,8 @@ impl WidgetPackManager {
     config_dir: &Path,
     args: CreateWidgetPackArgs,
   ) -> anyhow::Result<WidgetPack> {
+    Self::ensure_name_is_unused(widget_packs, &args.name)?;
+
     let pack_dir = config_dir.join(&args.name);
 
     let mut context = tera::Context::new();
@@ -649,6 +651,25 @@ impl WidgetPackManager {
     widget_packs.insert(pack.id.clone(), pack.clone());
 
     Ok(pack)
+  }
+
+  /// Returns an error if a pack in `widget_packs` has the ID `name`.
+  ///
+  /// A custom pack's ID is its name, so a second pack of that name would
+  /// take the first one's place in the map.
+  fn ensure_name_is_unused(
+    widget_packs: &HashMap<String, WidgetPack>,
+    name: &str,
+  ) -> anyhow::Result<()> {
+    if let Some(pack) = widget_packs.get(name) {
+      anyhow::bail!(
+        "The name {} is used by the pack at {}. Choose another name.",
+        name,
+        pack.directory_path.display()
+      );
+    }
+
+    Ok(())
   }
 
   /// Updates a widget pack.
@@ -679,6 +700,12 @@ impl WidgetPackManager {
       .filter(|pack| pack.r#type == WidgetPackType::Custom)
       .cloned()
       .context(format!("Custom widget pack not found: {}", pack_id))?;
+
+    if let Some(new_name) = args.name.as_deref() {
+      if new_name != pack_id {
+        Self::ensure_name_is_unused(widget_packs, new_name)?;
+      }
+    }
 
     // Update pack config fields.
     pack.config.name = args.name.clone().unwrap_or(pack.config.name);
@@ -883,4 +910,183 @@ const fn default_bool<const V: bool>() -> bool {
 /// `WidgetPreset::name` field.
 fn default_preset_name() -> String {
   "default".into()
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  /// Creates an empty config directory for one test and returns its
+  /// path.
+  fn scratch_config_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+      "zebar-widget-pack-{}-{}",
+      std::process::id(),
+      name
+    ));
+
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+  }
+
+  /// Writes a pack named `name` into `config_dir/folder` and adds it to
+  /// `widget_packs`.
+  fn add_pack(
+    widget_packs: &mut HashMap<String, WidgetPack>,
+    config_dir: &Path,
+    folder: &str,
+    name: &str,
+  ) -> WidgetPack {
+    let pack_dir = config_dir.join(folder);
+    let config_path = pack_dir.join("zpack.json");
+
+    fs::create_dir_all(&pack_dir).unwrap();
+    fs::write(
+      &config_path,
+      format!(r#"{{ "name": "{name}", "version": "0.0.0" }}"#),
+    )
+    .unwrap();
+
+    let pack =
+      WidgetPackManager::read_widget_pack(&config_path, None).unwrap();
+
+    widget_packs.insert(pack.id.clone(), pack.clone());
+    pack
+  }
+
+  fn rename_to(name: &str) -> UpdateWidgetPackArgs {
+    UpdateWidgetPackArgs {
+      name: Some(name.to_string()),
+      ..Default::default()
+    }
+  }
+
+  fn create_args(name: &str) -> CreateWidgetPackArgs {
+    CreateWidgetPackArgs {
+      name: name.to_string(),
+      version: "0.0.0".to_string(),
+      description: String::new(),
+      tags: Vec::new(),
+      repository_url: String::new(),
+    }
+  }
+
+  /// The pack template that ships with the app.
+  fn bundled_pack_template() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+      .join("../../resources/templates/pack-template")
+  }
+
+  #[test]
+  fn rename_to_an_unused_name_moves_the_pack_to_that_id() {
+    let config_dir = scratch_config_dir("rename-unused");
+    let mut widget_packs = HashMap::new();
+    let first = add_pack(&mut widget_packs, &config_dir, "first", "first");
+
+    let renamed = WidgetPackManager::update_pack_in(
+      &mut widget_packs,
+      "first",
+      rename_to("third"),
+    )
+    .unwrap();
+
+    assert_eq!(renamed.id, "third");
+    assert!(!widget_packs.contains_key("first"));
+    assert_eq!(widget_packs["third"].directory_path, first.directory_path);
+    assert!(fs::read_to_string(&first.config_path)
+      .unwrap()
+      .contains(r#""name": "third""#));
+  }
+
+  #[test]
+  fn update_that_sends_the_packs_own_name_is_saved() {
+    let config_dir = scratch_config_dir("same-name");
+    let mut widget_packs = HashMap::new();
+    let first = add_pack(&mut widget_packs, &config_dir, "first", "first");
+
+    WidgetPackManager::update_pack_in(
+      &mut widget_packs,
+      "first",
+      UpdateWidgetPackArgs {
+        name: Some("first".to_string()),
+        description: Some("changed".to_string()),
+        ..Default::default()
+      },
+    )
+    .unwrap();
+
+    assert_eq!(widget_packs["first"].config.description, "changed");
+    assert!(fs::read_to_string(&first.config_path)
+      .unwrap()
+      .contains(r#""description": "changed""#));
+  }
+
+  #[test]
+  fn rename_to_another_packs_name_is_refused_and_changes_nothing() {
+    let config_dir = scratch_config_dir("rename-taken");
+    let mut widget_packs = HashMap::new();
+    let first = add_pack(&mut widget_packs, &config_dir, "first", "first");
+    let second =
+      add_pack(&mut widget_packs, &config_dir, "second", "second");
+    let first_file = fs::read(&first.config_path).unwrap();
+
+    let result = WidgetPackManager::update_pack_in(
+      &mut widget_packs,
+      "first",
+      rename_to("second"),
+    );
+
+    let message = result.unwrap_err().to_string();
+    assert!(message.contains("second"));
+    assert!(message.contains("Choose another name."));
+    assert_eq!(fs::read(&first.config_path).unwrap(), first_file);
+    assert_eq!(widget_packs["first"].directory_path, first.directory_path);
+    assert_eq!(
+      widget_packs["second"].directory_path,
+      second.directory_path
+    );
+  }
+
+  #[test]
+  fn create_makes_a_pack_from_the_bundled_template() {
+    let config_dir = scratch_config_dir("create");
+    let mut widget_packs = HashMap::new();
+
+    let pack = WidgetPackManager::create_pack_in(
+      &mut widget_packs,
+      &bundled_pack_template(),
+      &config_dir,
+      create_args("fresh"),
+    )
+    .unwrap();
+
+    assert_eq!(pack.id, "fresh");
+    assert!(config_dir.join("fresh").join("zpack.json").exists());
+    assert_eq!(widget_packs["fresh"].directory_path, pack.directory_path);
+  }
+
+  #[test]
+  fn create_with_the_name_of_a_pack_in_another_folder_is_refused() {
+    let config_dir = scratch_config_dir("create-taken");
+    let mut widget_packs = HashMap::new();
+    let renamed =
+      add_pack(&mut widget_packs, &config_dir, "first", "second");
+
+    let result = WidgetPackManager::create_pack_in(
+      &mut widget_packs,
+      &bundled_pack_template(),
+      &config_dir,
+      create_args("second"),
+    );
+
+    let message = result.unwrap_err().to_string();
+    assert!(message.contains("second"));
+    assert!(message.contains("Choose another name."));
+    assert!(!config_dir.join("second").exists());
+    assert_eq!(
+      widget_packs["second"].directory_path,
+      renamed.directory_path
+    );
+  }
 }
