@@ -19,6 +19,7 @@ import { IconPlus, IconTrash } from '@tabler/icons-solidjs';
 import { createMemo, Show } from 'solid-js';
 
 import { AppBreadcrumbs, CreateWidgetArgs, useUserPacks } from '~/common';
+import { pagePathAfterUpdate } from '~/common/desktop/pack-list';
 import { CreateWidgetDialog, DeleteWidgetDialog } from './dialogs';
 import { WidgetPackForm } from './WidgetPackForm';
 
@@ -70,12 +71,23 @@ export function WidgetPackPage() {
         <WidgetPackForm
           pack={selectedPack()}
           takenNames={otherPackIds()}
-          onChange={form => {
+          onChange={async form => {
             if (form.isDirty() && !form.hasError()) {
-              userPacks.updatePack(selectedPack().id, {
+              const shownPackId = selectedPack().id;
+
+              const updatedPack = await userPacks.updatePack(shownPackId, {
                 ...selectedPack(),
                 ...form.value,
               });
+
+              const newPath = pagePathAfterUpdate(
+                shownPackId,
+                updatedPack,
+              );
+
+              if (newPath) {
+                navigate(newPath, { replace: true });
+              }
             }
           }}
           disabled={isMarketplacePack()}

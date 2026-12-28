@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { withoutWidget } from './pack-list.ts';
+import { pagePathAfterUpdate, withoutWidget } from './pack-list.ts';
 
 function pack(id, widgetNames) {
   return { id, widgets: widgetNames.map(name => ({ name })) };
@@ -28,4 +28,15 @@ test('a widget of the same name in another pack is kept', () => {
 
   assert.deepEqual(widgetNames(result, 'first'), []);
   assert.deepEqual(widgetNames(result, 'second'), ['main']);
+});
+
+test('a pack saved under a new name is shown at the page of that name', () => {
+  assert.equal(
+    pagePathAfterUpdate('first', pack('third', [])),
+    '/packs/third',
+  );
+});
+
+test('a pack saved under the name it had stays on its page', () => {
+  assert.equal(pagePathAfterUpdate('first', pack('first', [])), undefined);
 });
