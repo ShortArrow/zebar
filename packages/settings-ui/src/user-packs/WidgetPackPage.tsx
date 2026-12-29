@@ -14,17 +14,19 @@ import {
   AlertDialog,
   toaster,
 } from '@glzr/components';
-import { useNavigate, useParams } from '@solidjs/router';
+import { useLocation, useNavigate, useParams } from '@solidjs/router';
 import { IconPlus, IconTrash } from '@tabler/icons-solidjs';
 import { createMemo, Show } from 'solid-js';
 
 import { AppBreadcrumbs, CreateWidgetArgs, useUserPacks } from '~/common';
+import { saveAndFollowRename } from '~/common/desktop/pack-list';
 import { CreateWidgetDialog, DeleteWidgetDialog } from './dialogs';
 import { WidgetPackForm } from './WidgetPackForm';
 
 export function WidgetPackPage() {
   const params = useParams();
   const navigate = useNavigate();
+  const location = useLocation();
   const userPacks = useUserPacks();
 
   const selectedPack = createMemo(() =>
@@ -72,9 +74,14 @@ export function WidgetPackPage() {
           takenNames={otherPackIds()}
           onChange={form => {
             if (form.isDirty() && !form.hasError()) {
-              userPacks.updatePack(selectedPack().id, {
-                ...selectedPack(),
-                ...form.value,
+              const shownPackId = selectedPack().id;
+              const args = { ...selectedPack(), ...form.value };
+
+              saveAndFollowRename({
+                shownPackId,
+                save: () => userPacks.updatePack(shownPackId, args),
+                currentPath: () => location.pathname,
+                navigate,
               });
             }
           }}
