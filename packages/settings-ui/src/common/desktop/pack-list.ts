@@ -36,3 +36,23 @@ export function pagePathAfterUpdate(
     ? undefined
     : `/packs/${updatedPack.id}`;
 }
+
+/**
+ * Saves a pack through `save` and, when the save gave the pack another
+ * ID, moves the page from the pack's old path to its new one.
+ *
+ * The old path is replaced rather than left in the history, since no pack
+ * is shown there any more.
+ */
+export async function saveAndFollowRename(args: {
+  shownPackId: string;
+  save: () => Promise<WidgetPack>;
+  navigate: (path: string, options: { replace: boolean }) => void;
+}): Promise<void> {
+  const updatedPack = await args.save();
+  const newPath = pagePathAfterUpdate(args.shownPackId, updatedPack);
+
+  if (newPath) {
+    args.navigate(newPath, { replace: true });
+  }
+}
