@@ -42,17 +42,20 @@ export function pagePathAfterUpdate(
  * ID, moves the page from the pack's old path to its new one.
  *
  * The old path is replaced rather than left in the history, since no pack
- * is shown there any more.
+ * is shown there any more. The page moves only if `currentPath` still
+ * gives the pack's old path when the save answers: a person who has opened
+ * another page in the meantime stays there.
  */
 export async function saveAndFollowRename(args: {
   shownPackId: string;
   save: () => Promise<WidgetPack>;
+  currentPath: () => string;
   navigate: (path: string, options: { replace: boolean }) => void;
 }): Promise<void> {
   const updatedPack = await args.save();
   const newPath = pagePathAfterUpdate(args.shownPackId, updatedPack);
 
-  if (newPath) {
+  if (newPath && args.currentPath() === `/packs/${args.shownPackId}`) {
     args.navigate(newPath, { replace: true });
   }
 }

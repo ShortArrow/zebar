@@ -59,6 +59,7 @@ test('after a saved rename the page moves to the new name and drops the old path
   await saveAndFollowRename({
     shownPackId: 'first',
     save: async () => pack('third', []),
+    currentPath: () => '/packs/first',
     navigate,
   });
 
@@ -73,8 +74,28 @@ test('after a save that keeps the name the page does not move', async () => {
   await saveAndFollowRename({
     shownPackId: 'first',
     save: async () => pack('first', []),
+    currentPath: () => '/packs/first',
     navigate,
   });
+
+  assert.deepEqual(moves, []);
+});
+
+test('a rename saved after the person opened another page does not move them', async () => {
+  const { moves, navigate } = recordedMoves();
+  let path = '/packs/first';
+  let finishSave;
+
+  const saving = saveAndFollowRename({
+    shownPackId: 'first',
+    save: () => new Promise(resolve => (finishSave = resolve)),
+    currentPath: () => path,
+    navigate,
+  });
+
+  path = '/packs/second';
+  finishSave(pack('third', []));
+  await saving;
 
   assert.deepEqual(moves, []);
 });

@@ -14,7 +14,7 @@ import {
   AlertDialog,
   toaster,
 } from '@glzr/components';
-import { useNavigate, useParams } from '@solidjs/router';
+import { useLocation, useNavigate, useParams } from '@solidjs/router';
 import { IconPlus, IconTrash } from '@tabler/icons-solidjs';
 import { createMemo, Show } from 'solid-js';
 
@@ -26,6 +26,7 @@ import { WidgetPackForm } from './WidgetPackForm';
 export function WidgetPackPage() {
   const params = useParams();
   const navigate = useNavigate();
+  const location = useLocation();
   const userPacks = useUserPacks();
 
   const selectedPack = createMemo(() =>
@@ -79,6 +80,7 @@ export function WidgetPackPage() {
               saveAndFollowRename({
                 shownPackId,
                 save: () => userPacks.updatePack(shownPackId, args),
+                currentPath: () => location.pathname,
                 navigate,
               });
             }
