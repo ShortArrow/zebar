@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, Mutex};
 
 use crate::{
-  app_settings::{AppSettings, VERSION_NUMBER},
+  app_settings::{AppSettings, AppSettingsValue, VERSION_NUMBER},
   common::{
     instantiate_template, read_and_parse_json, LengthValue, PathExt,
   },
@@ -678,14 +678,47 @@ impl WidgetPackManager {
     pack_id: &str,
     args: UpdateWidgetPackArgs,
   ) -> anyhow::Result<WidgetPack> {
-    let mut widget_packs = self.widget_packs.lock().await;
+    let settings = self.app_settings.value.lock().await.clone();
 
-    let pack = Self::update_pack_in(&mut widget_packs, pack_id, args)?;
+    let (pack, new_settings) = {
+      let mut widget_packs = self.widget_packs.lock().await;
 
-    // Broadcast the change.
-    let _ = self.widget_packs_change_tx.send(widget_packs.clone());
+      let updated = Self::update_pack_and_startup_in(
+        &mut widget_packs,
+        &settings,
+        pack_id,
+        args,
+      )?;
+
+      // Broadcast the change.
+      let _ = self.widget_packs_change_tx.send(widget_packs.clone());
+
+      updated
+    };
+
+    if let Some(new_settings) = new_settings {
+      self.app_settings.write_settings(new_settings).await?;
+    }
 
     Ok(pack)
+  }
+
+  /// Applies `args` to the custom pack `pack_id` as `update_pack_in`
+  /// does, and returns with the pack the app settings to write.
+  ///
+  /// The settings are `Some` when the update renamed a pack that
+  /// `settings` opens on startup: its startup configs then name the new
+  /// ID, so that the pack's widgets still open on the next startup.
+  fn update_pack_and_startup_in(
+    widget_packs: &mut HashMap<String, WidgetPack>,
+    settings: &AppSettingsValue,
+    pack_id: &str,
+    args: UpdateWidgetPackArgs,
+  ) -> anyhow::Result<(WidgetPack, Option<AppSettingsValue>)> {
+    let pack = Self::update_pack_in(widget_packs, pack_id, args)?;
+    let new_settings = settings.with_pack_renamed(pack_id, &pack.id);
+
+    Ok((pack, new_settings))
   }
 
   /// Applies `args` to the custom pack `pack_id` in `widget_packs` and
@@ -915,6 +948,7 @@ fn default_preset_name() -> String {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::app_settings::StartupConfig;
 
   /// Creates an empty config directory for one test and returns its
   /// path.
@@ -976,6 +1010,84 @@ mod tests {
   fn bundled_pack_template() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
       .join("../../resources/templates/pack-template")
+  }
+
+  fn startup_settings(packs: &[&str]) -> AppSettingsValue {
+    AppSettingsValue {
+      schema: None,
+      startup_configs: packs
+        .iter()
+        .map(|pack| StartupConfig {
+          pack: pack.to_string(),
+          widget: "bar".into(),
+          preset: "default".into(),
+        })
+        .collect(),
+    }
+  }
+
+  fn startup_packs(settings: &AppSettingsValue) -> Vec<&str> {
+    settings
+      .startup_configs
+      .iter()
+      .map(|config| config.pack.as_str())
+      .collect()
+  }
+
+  #[test]
+  fn rename_gives_the_startup_configs_of_the_pack_its_new_name() {
+    let config_dir = scratch_config_dir("rename-startup");
+    let mut widget_packs = HashMap::new();
+    add_pack(&mut widget_packs, &config_dir, "first", "first");
+
+    let (renamed, new_settings) =
+      WidgetPackManager::update_pack_and_startup_in(
+        &mut widget_packs,
+        &startup_settings(&["first", "second"]),
+        "first",
+        rename_to("third"),
+      )
+      .unwrap();
+
+    assert_eq!(renamed.id, "third");
+    assert_eq!(
+      startup_packs(&new_settings.unwrap()),
+      vec!["third", "second"]
+    );
+  }
+
+  #[test]
+  fn update_that_keeps_the_name_leaves_the_settings_unwritten() {
+    let config_dir = scratch_config_dir("startup-same-name");
+    let mut widget_packs = HashMap::new();
+    add_pack(&mut widget_packs, &config_dir, "first", "first");
+
+    let (_, new_settings) = WidgetPackManager::update_pack_and_startup_in(
+      &mut widget_packs,
+      &startup_settings(&["first", "second"]),
+      "first",
+      rename_to("first"),
+    )
+    .unwrap();
+
+    assert!(new_settings.is_none());
+  }
+
+  #[test]
+  fn refused_rename_leaves_the_startup_configs_as_they_were() {
+    let config_dir = scratch_config_dir("startup-refused");
+    let mut widget_packs = HashMap::new();
+    add_pack(&mut widget_packs, &config_dir, "first", "first");
+    add_pack(&mut widget_packs, &config_dir, "second", "second");
+
+    let result = WidgetPackManager::update_pack_and_startup_in(
+      &mut widget_packs,
+      &startup_settings(&["first", "second"]),
+      "first",
+      rename_to("second"),
+    );
+
+    assert!(result.is_err());
   }
 
   #[test]
