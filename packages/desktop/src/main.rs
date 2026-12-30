@@ -301,7 +301,9 @@ fn listen_events(
           Ok(())
         },
         Ok(stayed) = data_stayed_rx.recv() => {
-          // Only the settings window is told: the notice names folders.
+          // Addressed to the settings window, which shows it. As with the
+          // app's other events, a widget page that listens for this name
+          // without a target gets it too.
           let _ = app_handle.emit_to("settings", "pack-data-stayed", stayed);
           Ok(())
         },
