@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import {
@@ -163,4 +164,31 @@ test('a pack save that fails is reported and does not move the page', async () =
 
   assert.deepEqual(failures, ['Custom widget pack not found: first']);
   assert.deepEqual(moves, []);
+});
+
+test('every page call that changes a pack hands its failure to a report', () => {
+  const pagesDir = new URL('../../user-packs/', import.meta.url);
+  const change =
+    /\buserPacks\.(?:createPack|createWidget|updatePack|deletePack|deleteWidget)\b|\bupdateWidgetConfig\(/g;
+  const unreported = [];
+
+  for (const file of readdirSync(pagesDir)) {
+    if (!file.endsWith('.tsx')) {
+      continue;
+    }
+
+    const source = readFileSync(new URL(file, pagesDir), 'utf8');
+
+    // A call is reported when it is the body of a function handed to
+    // `reportingFailure` or to `saveAndFollowRename` as `save`.
+    for (const match of source.matchAll(change)) {
+      const before = source.slice(0, match.index);
+
+      if (!/(?:reportingFailure\(|save:)\s*\(\)\s*=>\s*$/.test(before)) {
+        unreported.push(`${file}: ${match[0]}`);
+      }
+    }
+  }
+
+  assert.deepEqual(unreported, []);
 });

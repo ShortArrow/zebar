@@ -5,7 +5,6 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
-  toaster,
 } from '@glzr/components';
 import { useParams } from '@solidjs/router';
 import { IconChevronDown } from '@tabler/icons-solidjs';
@@ -21,6 +20,7 @@ import {
 import { WidgetConfigForm } from './WidgetConfigForm';
 import { AppBreadcrumbs, useUserPacks } from '~/common';
 import { reportingFailure } from '~/common/desktop/pack-list';
+import { showFailure } from './show-failure';
 
 export function WidgetPage() {
   const params = useParams();
@@ -123,12 +123,7 @@ export function WidgetPage() {
                     reportingFailure(
                       () =>
                         updateWidgetConfig(packId, config.name, config),
-                      err =>
-                        toaster.show({
-                          title: 'The widget was not saved.',
-                          description: String(err),
-                          variant: 'destructive',
-                        }),
+                      showFailure('The widget was not saved.'),
                     );
                   }
                 }}

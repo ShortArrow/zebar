@@ -12,7 +12,6 @@ import {
   TableCell,
   AlertDialogTrigger,
   AlertDialog,
-  toaster,
 } from '@glzr/components';
 import { useLocation, useNavigate, useParams } from '@solidjs/router';
 import { IconPlus, IconTrash } from '@tabler/icons-solidjs';
@@ -24,6 +23,7 @@ import {
   reportingFailure,
   saveAndFollowRename,
 } from '~/common/desktop/pack-list';
+import { showFailure } from './show-failure';
 import { CreateWidgetDialog, DeleteWidgetDialog } from './dialogs';
 import { WidgetPackForm } from './WidgetPackForm';
 
@@ -46,16 +46,6 @@ export function WidgetPackPage() {
   const isMarketplacePack = createMemo(
     () => selectedPack()?.type === 'marketplace',
   );
-
-  /** Shows a failure of the app to save under `title`. */
-  function showFailure(title: string) {
-    return (err: unknown) =>
-      toaster.show({
-        title,
-        description: String(err),
-        variant: 'destructive',
-      });
-  }
 
   async function onCreateWidget(args: CreateWidgetArgs) {
     await reportingFailure(
