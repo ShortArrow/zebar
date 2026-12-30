@@ -116,3 +116,25 @@ export async function saveAndFollowRename(args: {
     args.navigate(newPath, { replace: true });
   }
 }
+
+/** Browser data of a renamed pack that stayed under the pack's old ID. */
+export type PackDataStayed = {
+  oldId: string;
+  newId: string;
+  oldDir: string;
+  newDir: string;
+};
+
+/**
+ * Returns the words that tell a person that the saved data of a renamed
+ * pack was not moved, where it is and how to get it back.
+ */
+export function packDataStayedNotice(stayed: PackDataStayed): {
+  title: string;
+  description: string;
+} {
+  return {
+    title: `The saved data of pack ${stayed.newId} was not moved.`,
+    description: `It is still in ${stayed.oldDir}. To use it, quit Zebar, move the folder ${stayed.newDir} away and rename the first folder to ${stayed.newId}.`,
+  };
+}

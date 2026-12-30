@@ -277,6 +277,7 @@ fn listen_events(
   let app_handle = app_handle.clone();
   let mut widget_open_rx = widget_factory.open_tx.subscribe();
   let mut widget_close_rx = widget_factory.close_tx.subscribe();
+  let mut data_stayed_rx = widget_factory.data_stayed_tx.subscribe();
   let mut settings_change_rx = app_settings.settings_change_tx.subscribe();
   let mut monitors_change_rx = monitor_state.change_tx.subscribe();
   let mut widget_configs_change_rx =
@@ -297,6 +298,11 @@ fn listen_events(
           info!("Widget closed.");
           let _ = tray.refresh().await;
           let _ = app_handle.emit("widget-closed", widget_id);
+          Ok(())
+        },
+        Ok(stayed) = data_stayed_rx.recv() => {
+          // Only the settings window is told: the notice names folders.
+          let _ = app_handle.emit_to("settings", "pack-data-stayed", stayed);
           Ok(())
         },
         Ok(_) = settings_change_rx.recv() => {

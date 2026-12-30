@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import {
+  packDataStayedNotice,
   packFieldsToSave,
   pagePathAfterUpdate,
   reportingFailure,
@@ -191,4 +192,19 @@ test('every page call that changes a pack hands its failure to a report', () => 
   }
 
   assert.deepEqual(unreported, []);
+});
+
+test('data that stayed under the old name is told with where it is and what to do', () => {
+  const notice = packDataStayedNotice({
+    oldId: 'first',
+    newId: 'third',
+    oldDir: 'C:\\cache\\first',
+    newDir: 'C:\\cache\\third',
+  });
+
+  assert.deepEqual(notice, {
+    title: 'The saved data of pack third was not moved.',
+    description:
+      'It is still in C:\\cache\\first. To use it, quit Zebar, move the folder C:\\cache\\third away and rename the first folder to third.',
+  });
 });
