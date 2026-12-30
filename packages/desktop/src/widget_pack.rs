@@ -406,15 +406,19 @@ impl WidgetPackManager {
 
   /// Re-evaluates widget packs within the config directory.
   pub async fn reload(&self) -> anyhow::Result<()> {
-    let new_widget_packs = Self::read_widget_packs(
-      &self.app_settings,
-      &self.marketplace_installer,
-    )?;
-
-    {
+    // The packs are read once no other change is under way, so that what
+    // is read is not older than a change that this one waited for.
+    let new_widget_packs = {
       let mut widget_packs = self.widget_packs.change().await;
+
+      let new_widget_packs = Self::read_widget_packs(
+        &self.app_settings,
+        &self.marketplace_installer,
+      )?;
+
       *widget_packs = new_widget_packs.clone();
-    }
+      new_widget_packs
+    };
 
     self.widget_packs_change_tx.send(new_widget_packs)?;
 
@@ -706,8 +710,10 @@ impl WidgetPackManager {
     pack_id: &str,
     args: UpdateWidgetPackArgs,
   ) -> anyhow::Result<(WidgetPack, Option<PackRename>)> {
-    let settings = self.app_settings.value.lock().await.clone();
+    // The settings are read once no other change is under way, so that a
+    // change made to them while this one waited is kept.
     let mut widget_packs = self.widget_packs.change().await;
+    let settings = self.app_settings.value.lock().await.clone();
 
     let PackUpdate {
       pack,
@@ -815,24 +821,26 @@ impl WidgetPackManager {
     &self,
     pack_id: &str,
   ) -> anyhow::Result<()> {
-    let pack = self
-      .widget_pack_by_id(pack_id)
-      .await
-      .with_context(|| format!("Widget pack not found: {}", pack_id))?;
-
-    match pack.r#type {
-      WidgetPackType::Custom => {
-        // Remove the directory with all widget files.
-        fs::remove_dir_all(&pack.directory_path)?;
-      }
-      WidgetPackType::Marketplace => {
-        self.marketplace_installer.delete_metadata(pack_id)?;
-      }
-    }
-
-    // Remove the pack from state.
+    // The pack's files are removed once no other change is under way.
     {
       let mut widget_packs = self.widget_packs.change().await;
+
+      let pack = widget_packs
+        .get(pack_id)
+        .cloned()
+        .with_context(|| format!("Widget pack not found: {}", pack_id))?;
+
+      match pack.r#type {
+        WidgetPackType::Custom => {
+          // Remove the directory with all widget files.
+          fs::remove_dir_all(&pack.directory_path)?;
+        }
+        WidgetPackType::Marketplace => {
+          self.marketplace_installer.delete_metadata(pack_id)?;
+        }
+      }
+
+      // Remove the pack from state.
       widget_packs.remove(pack_id);
 
       // Broadcast the change.
