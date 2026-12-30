@@ -110,9 +110,9 @@ enum CacheMove {
   /// The pack had no data.
   NothingToMove,
 
-  /// The folder of the new ID is the folder of another pack, so nothing
-  /// was moved. This happens where IDs that differ only in case name one
-  /// folder.
+  /// The ID of another pack differs only in case from the old or the new
+  /// ID, so nothing was moved. Where such IDs name one folder, the data
+  /// is the other pack's too.
   SharedWithAnotherPack,
 }
 
@@ -1098,26 +1098,34 @@ impl WidgetFactory {
   /// Data that was left under `new_id` is set aside, not deleted, so that
   /// the renamed pack opens with its own data or with none. No pack owns
   /// such data: `live_pack_ids`, the IDs of all packs after the rename,
-  /// held no `new_id` before it. Only where another pack's ID names the
-  /// same folder is the data left alone.
+  /// held no `new_id` before it.
+  ///
+  /// Nothing is moved if the ID of another pack differs only in case from
+  /// `old_id` or `new_id`: where such IDs name one folder, that folder is
+  /// the other pack's too.
   fn move_pack_cache(
     cache_dir: &Path,
     old_id: &str,
     new_id: &str,
     live_pack_ids: &[String],
   ) -> io::Result<CacheMove> {
+    // The renamed pack itself is in `live_pack_ids` as `new_id`.
+    let is_shared = live_pack_ids.iter().any(|id| {
+      let id_folded = id.to_lowercase();
+
+      id != new_id
+        && (id_folded == new_id.to_lowercase()
+          || id_folded == old_id.to_lowercase())
+    });
+
+    if is_shared {
+      return Ok(CacheMove::SharedWithAnotherPack);
+    }
+
     let old_dir = cache_dir.join(old_id);
     let new_dir = cache_dir.join(new_id);
 
     if new_dir.exists() && !Self::is_same_dir(&old_dir, &new_dir) {
-      let is_shared = live_pack_ids.iter().any(|id| {
-        id != new_id && Self::is_same_dir(&cache_dir.join(id), &new_dir)
-      });
-
-      if is_shared {
-        return Ok(CacheMove::SharedWithAnotherPack);
-      }
-
       fs::rename(&new_dir, Self::unused_set_aside_dir(cache_dir, new_id))?;
     }
 
@@ -1525,10 +1533,9 @@ mod tests {
     assert_eq!(read_cache(&cache_dir, "FIRST").as_deref(), Some("own"));
   }
 
-  #[cfg(target_os = "windows")]
   #[test]
   fn data_under_the_new_id_that_another_pack_uses_is_left_alone() {
-    let cache_dir = scratch_cache_dir("shared");
+    let cache_dir = scratch_cache_dir("shared-new");
     write_cache(&cache_dir, "first", "of the other pack");
     write_cache(&cache_dir, "second", "own");
 
@@ -1546,6 +1553,41 @@ mod tests {
       read_cache(&cache_dir, "first").as_deref(),
       Some("of the other pack")
     );
+  }
+
+  #[test]
+  fn data_is_not_moved_to_an_id_that_another_pack_shares_without_data() {
+    let cache_dir = scratch_cache_dir("shared-new-empty");
+    write_cache(&cache_dir, "second", "own");
+
+    let moved = WidgetFactory::move_pack_cache(
+      &cache_dir,
+      "second",
+      "FIRST",
+      &live(&["first", "FIRST"]),
+    )
+    .unwrap();
+
+    assert_eq!(moved, CacheMove::SharedWithAnotherPack);
+    assert_eq!(cache_folders(&cache_dir), vec!["second"]);
+  }
+
+  #[test]
+  fn data_that_another_pack_shares_stays_when_the_pack_is_renamed() {
+    let cache_dir = scratch_cache_dir("shared-old");
+    write_cache(&cache_dir, "first", "shared");
+
+    let moved = WidgetFactory::move_pack_cache(
+      &cache_dir,
+      "first",
+      "third",
+      &live(&["FIRST", "third"]),
+    )
+    .unwrap();
+
+    assert_eq!(moved, CacheMove::SharedWithAnotherPack);
+    assert_eq!(cache_folders(&cache_dir), vec!["first"]);
+    assert_eq!(read_cache(&cache_dir, "first").as_deref(), Some("shared"));
   }
 
   /// Opens a file of the pack's cache the way a running browser holds
