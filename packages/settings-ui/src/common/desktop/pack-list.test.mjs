@@ -200,6 +200,7 @@ test('data that stayed is told with where it is, and with steps for as long as t
     oldId: 'first',
     newId: 'third',
     oldDir: 'C:\\cache\\first',
+    oldDirExists: true,
     newDir: 'C:\\cache\\third',
   });
 
@@ -208,6 +209,23 @@ test('data that stayed is told with where it is, and with steps for as long as t
       'The saved data of the pack renamed from first to third was not moved.',
     description:
       'It is still in C:\\cache\\first. Only while the pack is still named third: to use the data, quit Zebar, move the folder C:\\cache\\third away and rename the first folder to third. If the pack has been renamed again, do not follow these steps.',
+  });
+});
+
+test('data whose old folder is gone is told without a place or steps', () => {
+  const notice = packDataStayedNotice({
+    oldId: 'first',
+    newId: 'third',
+    oldDir: 'C:\\cache\\first',
+    oldDirExists: false,
+    newDir: 'C:\\cache\\third',
+  });
+
+  assert.deepEqual(notice, {
+    title:
+      'The saved data of the pack renamed from first to third was not moved.',
+    description:
+      "The folder it was in, C:\\cache\\first, is not there now. Zebar's log has the reason.",
   });
 });
 

@@ -132,8 +132,12 @@ pub struct PackDataStayed {
   /// The ID the pack has now.
   pub new_id: String,
 
-  /// The folder that still holds the data.
+  /// The folder the data was in before the try to move it.
   pub old_dir: PathBuf,
+
+  /// Whether `old_dir` is there after the try, so that the data can be
+  /// said to be in it.
+  pub old_dir_exists: bool,
 
   /// The folder the pack's widgets open their data in.
   pub new_dir: PathBuf,
@@ -143,17 +147,20 @@ impl PackDataStayed {
   /// Returns what to tell about the data of the pack `old_id` after the
   /// try to move it in `cache_dir` to `new_id` ended as `moved`: `None`
   /// when the data is where the pack's widgets open it or was not the
-  /// pack's alone to move.
+  /// pack's alone to move. `old_dir_exists` says whether the folder of
+  /// `old_id` is there after the try.
   fn after(
     moved: &Result<CacheMove, String>,
     cache_dir: &Path,
     old_id: &str,
     new_id: &str,
+    old_dir_exists: bool,
   ) -> Option<Self> {
     moved.as_ref().err().map(|_| Self {
       old_id: old_id.to_string(),
       new_id: new_id.to_string(),
       old_dir: cache_dir.join(old_id),
+      old_dir_exists,
       new_dir: cache_dir.join(new_id),
     })
   }
@@ -171,9 +178,10 @@ fn tell_if_data_stayed(
   cache_dir: &Path,
   old_id: &str,
   new_id: &str,
+  old_dir_exists: bool,
 ) {
   if let Some(stayed) =
-    PackDataStayed::after(moved, cache_dir, old_id, new_id)
+    PackDataStayed::after(moved, cache_dir, old_id, new_id, old_dir_exists)
   {
     let _ = data_stayed_tx.send(stayed);
   }
@@ -1099,6 +1107,7 @@ impl WidgetFactory {
       &cache_dir,
       old_id,
       new_id,
+      cache_dir.join(old_id).is_dir(),
     );
   }
 
@@ -1694,6 +1703,7 @@ mod tests {
       cache_dir,
       "first",
       "third",
+      true,
     );
 
     assert_eq!(
@@ -1702,9 +1712,23 @@ mod tests {
         old_id: "first".to_string(),
         new_id: "third".to_string(),
         old_dir: cache_dir.join("first"),
+        old_dir_exists: true,
         new_dir: cache_dir.join("third"),
       })
     );
+  }
+
+  #[test]
+  fn data_whose_old_folder_is_gone_is_told_as_not_there() {
+    let stayed = PackDataStayed::after(
+      &Err("could not set aside".to_string()),
+      Path::new("cache"),
+      "first",
+      "third",
+      false,
+    );
+
+    assert_eq!(stayed.map(|stayed| stayed.old_dir_exists), Some(false));
   }
 
   #[test]
@@ -1719,6 +1743,7 @@ mod tests {
         Path::new("cache"),
         "first",
         "third",
+        true,
       );
 
       assert_eq!(stayed, None);
@@ -1731,6 +1756,7 @@ mod tests {
       old_id: "first".to_string(),
       new_id: "third".to_string(),
       old_dir: PathBuf::from("first-dir"),
+      old_dir_exists: true,
       new_dir: PathBuf::from("third-dir"),
     };
 
@@ -1740,6 +1766,7 @@ mod tests {
         "oldId": "first",
         "newId": "third",
         "oldDir": "first-dir",
+        "oldDirExists": true,
         "newDir": "third-dir",
       })
     );
@@ -1756,6 +1783,7 @@ mod tests {
       cache_dir,
       "first",
       "third",
+      true,
     );
 
     assert_eq!(
@@ -1764,7 +1792,8 @@ mod tests {
         &Err("in use".to_string()),
         cache_dir,
         "first",
-        "third"
+        "third",
+        true
       )
     );
   }
@@ -1779,6 +1808,7 @@ mod tests {
       Path::new("cache"),
       "first",
       "third",
+      true,
     );
 
     assert!(data_stayed_rx.try_recv().is_err());

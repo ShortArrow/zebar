@@ -125,6 +125,7 @@ export type PackDataStayed = {
   oldId: string;
   newId: string;
   oldDir: string;
+  oldDirExists: boolean;
   newDir: string;
 };
 
@@ -132,14 +133,25 @@ export type PackDataStayed = {
  * Returns the words that tell a person that the saved data of a renamed
  * pack was not moved, where it is and how to get it back. The steps hold
  * only while the pack keeps the name it was given: after another rename
- * they would put the data under a name the pack no longer has.
+ * they would put the data under a name the pack no longer has. When the
+ * folder the data was in is gone, the words give neither a place nor
+ * steps, since following them would leave the pack without its folder.
  */
 export function packDataStayedNotice(stayed: PackDataStayed): {
   title: string;
   description: string;
 } {
+  const title = `The saved data of the pack renamed from ${stayed.oldId} to ${stayed.newId} was not moved.`;
+
+  if (!stayed.oldDirExists) {
+    return {
+      title,
+      description: `The folder it was in, ${stayed.oldDir}, is not there now. Zebar's log has the reason.`,
+    };
+  }
+
   return {
-    title: `The saved data of the pack renamed from ${stayed.oldId} to ${stayed.newId} was not moved.`,
+    title,
     description: `It is still in ${stayed.oldDir}. Only while the pack is still named ${stayed.newId}: to use the data, quit Zebar, move the folder ${stayed.newDir} away and rename the first folder to ${stayed.newId}. If the pack has been renamed again, do not follow these steps.`,
   };
 }
