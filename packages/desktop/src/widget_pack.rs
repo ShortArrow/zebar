@@ -356,6 +356,20 @@ pub struct WidgetPackManager {
   pub widget_pack_renames_tx: broadcast::Sender<(String, String)>,
 }
 
+/// A custom pack after an update, with what follows from the update.
+struct PackUpdate {
+  /// The updated pack.
+  pack: WidgetPack,
+
+  /// The app settings to write: `Some` when the update renamed a pack
+  /// that the settings open on startup. Its startup configs then name the
+  /// new ID, so that the pack's widgets still open on the next startup.
+  new_settings: Option<AppSettingsValue>,
+
+  /// The old and the new ID of the pack, if the update renamed it.
+  rename: Option<(String, String)>,
+}
+
 impl WidgetPackManager {
   /// Reads the pack config files within the config directory.
   ///
@@ -690,7 +704,11 @@ impl WidgetPackManager {
   ) -> anyhow::Result<WidgetPack> {
     let settings = self.app_settings.value.lock().await.clone();
 
-    let (pack, new_settings) = {
+    let PackUpdate {
+      pack,
+      new_settings,
+      rename,
+    } = {
       let mut widget_packs = self.widget_packs.lock().await;
 
       let updated = Self::update_pack_and_startup_in(
@@ -710,31 +728,32 @@ impl WidgetPackManager {
       self.app_settings.write_settings(new_settings).await?;
     }
 
-    if pack.id != pack_id {
-      let _ = self
-        .widget_pack_renames_tx
-        .send((pack_id.to_string(), pack.id.clone()));
+    if let Some(rename) = rename {
+      let _ = self.widget_pack_renames_tx.send(rename);
     }
 
     Ok(pack)
   }
 
   /// Applies `args` to the custom pack `pack_id` as `update_pack_in`
-  /// does, and returns with the pack the app settings to write.
-  ///
-  /// The settings are `Some` when the update renamed a pack that
-  /// `settings` opens on startup: its startup configs then name the new
-  /// ID, so that the pack's widgets still open on the next startup.
+  /// does, and returns with the pack what follows from the update.
   fn update_pack_and_startup_in(
     widget_packs: &mut HashMap<String, WidgetPack>,
     settings: &AppSettingsValue,
     pack_id: &str,
     args: UpdateWidgetPackArgs,
-  ) -> anyhow::Result<(WidgetPack, Option<AppSettingsValue>)> {
+  ) -> anyhow::Result<PackUpdate> {
     let pack = Self::update_pack_in(widget_packs, pack_id, args)?;
     let new_settings = settings.with_pack_renamed(pack_id, &pack.id);
+    let is_renamed = pack.id != pack_id;
+    let rename =
+      is_renamed.then(|| (pack_id.to_string(), pack.id.clone()));
 
-    Ok((pack, new_settings))
+    Ok(PackUpdate {
+      pack,
+      new_settings,
+      rename,
+    })
   }
 
   /// Applies `args` to the custom pack `pack_id` in `widget_packs` and
@@ -1056,20 +1075,59 @@ mod tests {
     let mut widget_packs = HashMap::new();
     add_pack(&mut widget_packs, &config_dir, "first", "first");
 
-    let (renamed, new_settings) =
-      WidgetPackManager::update_pack_and_startup_in(
-        &mut widget_packs,
-        &startup_settings(&["first", "second"]),
-        "first",
-        rename_to("third"),
-      )
-      .unwrap();
+    let update = WidgetPackManager::update_pack_and_startup_in(
+      &mut widget_packs,
+      &startup_settings(&["first", "second"]),
+      "first",
+      rename_to("third"),
+    )
+    .unwrap();
 
-    assert_eq!(renamed.id, "third");
+    assert_eq!(update.pack.id, "third");
     assert_eq!(
-      startup_packs(&new_settings.unwrap()),
+      startup_packs(&update.new_settings.unwrap()),
       vec!["third", "second"]
     );
+  }
+
+  #[test]
+  fn rename_is_reported_with_the_old_and_the_new_id() {
+    let config_dir = scratch_config_dir("rename-reported");
+    let mut widget_packs = HashMap::new();
+    add_pack(&mut widget_packs, &config_dir, "first", "first");
+
+    let update = WidgetPackManager::update_pack_and_startup_in(
+      &mut widget_packs,
+      &startup_settings(&[]),
+      "first",
+      rename_to("third"),
+    )
+    .unwrap();
+
+    assert_eq!(
+      update.rename,
+      Some(("first".to_string(), "third".to_string()))
+    );
+  }
+
+  #[test]
+  fn update_that_keeps_the_name_reports_no_rename() {
+    let config_dir = scratch_config_dir("no-rename-reported");
+    let mut widget_packs = HashMap::new();
+    add_pack(&mut widget_packs, &config_dir, "first", "first");
+
+    let update = WidgetPackManager::update_pack_and_startup_in(
+      &mut widget_packs,
+      &startup_settings(&["first"]),
+      "first",
+      UpdateWidgetPackArgs {
+        description: Some("changed".to_string()),
+        ..Default::default()
+      },
+    )
+    .unwrap();
+
+    assert_eq!(update.rename, None);
   }
 
   #[test]
@@ -1078,7 +1136,7 @@ mod tests {
     let mut widget_packs = HashMap::new();
     add_pack(&mut widget_packs, &config_dir, "first", "first");
 
-    let (_, new_settings) = WidgetPackManager::update_pack_and_startup_in(
+    let update = WidgetPackManager::update_pack_and_startup_in(
       &mut widget_packs,
       &startup_settings(&["first", "second"]),
       "first",
@@ -1086,7 +1144,7 @@ mod tests {
     )
     .unwrap();
 
-    assert!(new_settings.is_none());
+    assert!(update.new_settings.is_none());
   }
 
   #[test]
