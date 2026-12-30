@@ -67,11 +67,6 @@ pub struct WidgetFactory {
 
   /// Map of widget ID's to their states.
   widget_states: Arc<Mutex<HashMap<String, WidgetState>>>,
-
-  /// Widgets that were closed for the rename of their pack and could not
-  /// be opened because the pack was renamed again meanwhile, by the ID
-  /// they wait for. They open when the rename from that ID is followed.
-  starts_waiting_for_pack: Arc<Mutex<Vec<(String, WidgetStart)>>>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -120,10 +115,6 @@ enum CacheMove {
   /// is the other pack's too.
   SharedWithAnotherPack,
 }
-
-/// What opens a widget of a pack: its name, its open options and its
-/// preview flag.
-type WidgetStart = (String, WidgetOpenOptions, bool);
 
 /// One step of making a pack's open widgets and browser data follow its
 /// rename.
@@ -230,7 +221,6 @@ impl WidgetFactory {
       monitor_state,
       widget_count: Arc::new(AtomicU32::new(0)),
       widget_states: Arc::new(Mutex::new(HashMap::new())),
-      starts_waiting_for_pack: Arc::new(Mutex::new(Vec::new())),
     }
   }
 
@@ -955,12 +945,7 @@ impl WidgetFactory {
       )
     };
 
-    let waiting = Self::take_starts_waiting_for(
-      &mut *self.starts_waiting_for_pack.lock().await,
-      old_id,
-    );
-
-    for step in Self::rename_steps(&widgets, waiting) {
+    for step in Self::rename_steps(&widgets) {
       match step {
         RenameStep::Close {
           widget_id,
@@ -982,23 +967,7 @@ impl WidgetFactory {
           self.move_pack_cache_and_log(old_id, new_id).await;
         }
         RenameStep::Open(name, open_options, is_preview) => {
-          let is_renamed_again = self
-            .widget_pack_manager
-            .widget_pack_by_id(new_id)
-            .await
-            .is_none();
-
-          if is_renamed_again {
-            info!(
-              "Widget {} waits for the next rename of pack {}.",
-              name, new_id
-            );
-
-            self.starts_waiting_for_pack.lock().await.push((
-              new_id.to_string(),
-              (name, open_options, is_preview),
-            ));
-          } else if let Err(err) = self
+          if let Err(err) = self
             .start_widget_by_id(new_id, &name, &open_options, is_preview)
             .await
           {
@@ -1052,53 +1021,27 @@ impl WidgetFactory {
   }
 
   /// Returns the steps that make `widgets`, the open widgets of a renamed
-  /// pack, and the pack's browser data follow the rename. `waiting` are
-  /// the widgets that an earlier rename of the pack closed and could not
-  /// open; they are opened too.
+  /// pack, and the pack's browser data follow the rename.
   ///
   /// Every widget is closed before the data is moved, since an open
   /// widget holds the data, and the data is moved before a widget is
   /// opened, since a widget takes its data folder when it opens.
-  fn rename_steps(
-    widgets: &[WidgetState],
-    waiting: Vec<WidgetStart>,
-  ) -> Vec<RenameStep> {
+  fn rename_steps(widgets: &[WidgetState]) -> Vec<RenameStep> {
     let close = widgets.iter().map(|widget| RenameStep::Close {
       widget_id: widget.id.clone(),
       window_handle: widget.window_handle,
     });
 
-    let mut starts = Self::distinct_starts(widgets);
-
-    for waiting_start in waiting {
-      if !starts.contains(&waiting_start) {
-        starts.push(waiting_start);
-      }
-    }
-
-    let open =
-      starts.into_iter().map(|(name, open_options, is_preview)| {
+    let open = Self::distinct_starts(widgets).into_iter().map(
+      |(name, open_options, is_preview)| {
         RenameStep::Open(name, open_options, is_preview)
-      });
+      },
+    );
 
     close
       .chain(std::iter::once(RenameStep::MoveCache))
       .chain(open)
       .collect()
-  }
-
-  /// Removes from `waiting` the widgets that wait for the pack `pack_id`
-  /// and returns what opens them.
-  fn take_starts_waiting_for(
-    waiting: &mut Vec<(String, WidgetStart)>,
-    pack_id: &str,
-  ) -> Vec<WidgetStart> {
-    let (taken, left) = std::mem::take(waiting)
-      .into_iter()
-      .partition::<Vec<_>, _>(|(waited_id, _)| waited_id == pack_id);
-
-    *waiting = left;
-    taken.into_iter().map(|(_, start)| start).collect()
   }
 
   /// Removes the widgets of the pack `old_id` from `widget_states` and
@@ -1129,7 +1072,9 @@ impl WidgetFactory {
   ///
   /// A widget that is open on several monitors has one state per window
   /// but is opened by one call.
-  fn distinct_starts(widgets: &[WidgetState]) -> Vec<WidgetStart> {
+  fn distinct_starts(
+    widgets: &[WidgetState],
+  ) -> Vec<(String, WidgetOpenOptions, bool)> {
     let mut starts = Vec::new();
 
     for widget in widgets {
@@ -1435,7 +1380,7 @@ mod tests {
     let preset = WidgetOpenOptions::Preset("default".to_string());
 
     assert_eq!(
-      WidgetFactory::rename_steps(&widgets, vec![]),
+      WidgetFactory::rename_steps(&widgets),
       vec![
         RenameStep::Close {
           widget_id: "widget-1".to_string(),
@@ -1459,52 +1404,9 @@ mod tests {
   #[test]
   fn rename_of_a_pack_without_open_widgets_only_moves_the_cache() {
     assert_eq!(
-      WidgetFactory::rename_steps(&[], vec![]),
+      WidgetFactory::rename_steps(&[]),
       vec![RenameStep::MoveCache]
     );
-  }
-
-  #[test]
-  fn widgets_waiting_for_the_pack_are_opened_after_its_own() {
-    let widgets = vec![widget_state("widget-1", "third", "bar", false)];
-    let preset = WidgetOpenOptions::Preset("default".to_string());
-
-    let waiting = vec![
-      ("clock".to_string(), preset.clone(), false),
-      ("bar".to_string(), preset.clone(), false),
-    ];
-
-    assert_eq!(
-      WidgetFactory::rename_steps(&widgets, waiting),
-      vec![
-        RenameStep::Close {
-          widget_id: "widget-1".to_string(),
-          window_handle: None,
-        },
-        RenameStep::MoveCache,
-        RenameStep::Open("bar".to_string(), preset.clone(), false),
-        RenameStep::Open("clock".to_string(), preset, false),
-      ]
-    );
-  }
-
-  #[test]
-  fn widgets_wait_for_the_pack_they_could_not_be_opened_from() {
-    let preset = WidgetOpenOptions::Preset("default".to_string());
-    let bar = ("bar".to_string(), preset.clone(), false);
-    let clock = ("clock".to_string(), preset, false);
-
-    let mut waiting = vec![
-      ("second".to_string(), bar.clone()),
-      ("third".to_string(), bar.clone()),
-      ("third".to_string(), clock.clone()),
-    ];
-
-    let taken =
-      WidgetFactory::take_starts_waiting_for(&mut waiting, "third");
-
-    assert_eq!(taken, vec![bar.clone(), clock]);
-    assert_eq!(waiting, vec![("second".to_string(), bar)]);
   }
 
   #[test]
