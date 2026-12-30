@@ -16,7 +16,7 @@ use crate::{
     instantiate_template, read_and_parse_json, LengthValue, PathExt,
   },
   marketplace_installer::{MarketplaceInstaller, MarketplacePackMetadata},
-  pack_set::{PackSet, PackSetHold},
+  pack_set::{PackSet, PackSetChange, PackSetHold},
 };
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -570,18 +570,18 @@ impl WidgetPackManager {
     widget_packs.get(pack_id).cloned()
   }
 
-  /// Finds a custom widget pack by ID.
+  /// Returns the custom pack `pack_id` of `widget_packs`.
   ///
   /// Returns an error if the widget pack is not found or is not a
   /// custom pack.
-  async fn find_custom_widget_pack(
-    &self,
+  fn custom_pack_in(
+    widget_packs: &HashMap<String, WidgetPack>,
     pack_id: &str,
   ) -> anyhow::Result<WidgetPack> {
-    self
-      .widget_pack_by_id(pack_id)
-      .await
+    widget_packs
+      .get(pack_id)
       .filter(|pack| pack.r#type == WidgetPackType::Custom)
+      .cloned()
       .context(format!("Custom widget pack not found: {}", pack_id))
   }
 
@@ -594,25 +594,11 @@ impl WidgetPackManager {
   ) -> anyhow::Result<WidgetConfig> {
     tracing::info!("Updating widget config for {}.", widget_name);
 
-    let pack = self.find_custom_widget_pack(pack_id).await?;
-
-    let mut widgets = pack.config.widgets.clone();
-    let widget_index = widgets
-      .iter()
-      .position(|w| w.name == widget_name)
-      .context(format!("Widget config not found for {}.", widget_name))?;
-
-    widgets[widget_index] = new_config.clone();
-
     // Update the pack config to persist changes to disk.
     self
-      .update_widget_pack(
-        pack_id,
-        UpdateWidgetPackArgs {
-          widgets: Some(widgets),
-          ..Default::default()
-        },
-      )
+      .edit_widgets(pack_id, |pack| {
+        Self::widgets_with_replaced(pack, widget_name, new_config.clone())
+      })
       .await?;
 
     // Emit the changed config.
@@ -621,6 +607,76 @@ impl WidgetPackManager {
       .send((pack_id.to_string(), new_config.clone()))?;
 
     Ok(new_config)
+  }
+
+  /// Returns the widgets of `pack` with the widget `widget_name` replaced
+  /// by `new_config`.
+  fn widgets_with_replaced(
+    pack: &WidgetPack,
+    widget_name: &str,
+    new_config: WidgetConfig,
+  ) -> anyhow::Result<Vec<WidgetConfig>> {
+    let mut widgets = pack.config.widgets.clone();
+    let widget_index = widgets
+      .iter()
+      .position(|w| w.name == widget_name)
+      .context(format!("Widget config not found for {}.", widget_name))?;
+
+    widgets[widget_index] = new_config;
+
+    Ok(widgets)
+  }
+
+  /// Returns the widgets of `pack` without the widget `widget_name`.
+  fn widgets_without(
+    pack: &WidgetPack,
+    widget_name: &str,
+  ) -> Vec<WidgetConfig> {
+    let mut widgets = pack.config.widgets.clone();
+    widgets.retain(|widget| widget.name != widget_name);
+    widgets
+  }
+
+  /// Replaces the widgets of the custom pack `pack_id` with what `edit`
+  /// makes of the pack, and broadcasts the packs.
+  async fn edit_widgets(
+    &self,
+    pack_id: &str,
+    edit: impl FnOnce(&WidgetPack) -> anyhow::Result<Vec<WidgetConfig>>,
+  ) -> anyhow::Result<()> {
+    let widget_packs =
+      Self::edit_widgets_in(&self.widget_packs, pack_id, edit).await?;
+
+    // Broadcast the change.
+    let _ = self.widget_packs_change_tx.send(widget_packs.clone());
+
+    Ok(())
+  }
+
+  /// Replaces the widgets of the custom pack `pack_id` in `pack_set` with
+  /// what `edit` makes of the pack, and writes the pack's config file.
+  ///
+  /// Returns the packs, still open for the change.
+  async fn edit_widgets_in<'a>(
+    pack_set: &'a PackSet,
+    pack_id: &str,
+    edit: impl FnOnce(&WidgetPack) -> anyhow::Result<Vec<WidgetConfig>>,
+  ) -> anyhow::Result<PackSetChange<'a>> {
+    let pack = Self::custom_pack_in(&pack_set.snapshot().await, pack_id)?;
+    let widgets = edit(&pack)?;
+
+    let mut widget_packs = pack_set.change().await;
+
+    Self::update_pack_in(
+      &mut widget_packs,
+      pack_id,
+      UpdateWidgetPackArgs {
+        widgets: Some(widgets),
+        ..Default::default()
+      },
+    )?;
+
+    Ok(widget_packs)
   }
 
   /// Creates a new widget pack.
@@ -772,11 +828,7 @@ impl WidgetPackManager {
     pack_id: &str,
     args: UpdateWidgetPackArgs,
   ) -> anyhow::Result<WidgetPack> {
-    let mut pack = widget_packs
-      .get(pack_id)
-      .filter(|pack| pack.r#type == WidgetPackType::Custom)
-      .cloned()
-      .context(format!("Custom widget pack not found: {}", pack_id))?;
+    let mut pack = Self::custom_pack_in(widget_packs, pack_id)?;
 
     if let Some(new_name) = args.name.as_deref() {
       if new_name != pack_id {
@@ -866,9 +918,6 @@ impl WidgetPackManager {
     &self,
     args: CreateWidgetConfigArgs,
   ) -> anyhow::Result<WidgetConfig> {
-    let pack = self.find_custom_widget_pack(&args.pack_id).await?;
-    let widget_dir = pack.directory_path.join(&args.name);
-
     let template_path = match args.template {
       FrontendTemplate::ReactBuildless => {
         "widget-templates/react-buildless"
@@ -879,12 +928,6 @@ impl WidgetPackManager {
     let mut context = tera::Context::new();
     context.insert("WIDGET_NAME", &args.name);
     context.insert("ZEBAR_VERSION", &VERSION_NUMBER.to_string());
-
-    self.app_settings.init_template(
-      Path::new(template_path),
-      &widget_dir,
-      &context,
-    )?;
 
     let widget_config = WidgetConfig {
       name: args.name.clone(),
@@ -925,18 +968,20 @@ impl WidgetPackManager {
       }],
     };
 
-    // Add widget to pack config.
-    let mut widgets = pack.config.widgets.clone();
-    widgets.push(widget_config.clone());
-
+    // Copy the template and add the widget to the pack config.
     self
-      .update_widget_pack(
-        &args.pack_id,
-        UpdateWidgetPackArgs {
-          widgets: Some(widgets),
-          ..Default::default()
-        },
-      )
+      .edit_widgets(&args.pack_id, |pack| {
+        self.app_settings.init_template(
+          Path::new(template_path),
+          &pack.directory_path.join(&args.name),
+          &context,
+        )?;
+
+        let mut widgets = pack.config.widgets.clone();
+        widgets.push(widget_config.clone());
+
+        Ok(widgets)
+      })
       .await?;
 
     Ok(widget_config)
@@ -951,23 +996,12 @@ impl WidgetPackManager {
     pack_id: &str,
     widget_name: &str,
   ) -> anyhow::Result<()> {
-    let pack = self.find_custom_widget_pack(pack_id).await?;
-
     // Remove widget from pack config.
-    let mut widgets = pack.config.widgets.clone();
-    widgets.retain(|widget| widget.name != widget_name);
-
     self
-      .update_widget_pack(
-        pack_id,
-        UpdateWidgetPackArgs {
-          widgets: Some(widgets),
-          ..Default::default()
-        },
-      )
-      .await?;
-
-    Ok(())
+      .edit_widgets(pack_id, |pack| {
+        Ok(Self::widgets_without(pack, widget_name))
+      })
+      .await
   }
 
   /// Registers a newly installed widget pack.
