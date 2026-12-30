@@ -656,16 +656,18 @@ impl WidgetPackManager {
   /// Replaces the widgets of the custom pack `pack_id` in `pack_set` with
   /// what `edit` makes of the pack, and writes the pack's config file.
   ///
-  /// Returns the packs, still open for the change.
+  /// `edit` is given the pack as it is once no other change is under
+  /// way, so that an edit that waited keeps what the changes before it
+  /// saved. Returns the packs, still open for the change.
   async fn edit_widgets_in<'a>(
     pack_set: &'a PackSet,
     pack_id: &str,
     edit: impl FnOnce(&WidgetPack) -> anyhow::Result<Vec<WidgetConfig>>,
   ) -> anyhow::Result<PackSetChange<'a>> {
-    let pack = Self::custom_pack_in(&pack_set.snapshot().await, pack_id)?;
-    let widgets = edit(&pack)?;
-
     let mut widget_packs = pack_set.change().await;
+
+    let pack = Self::custom_pack_in(&widget_packs, pack_id)?;
+    let widgets = edit(&pack)?;
 
     Self::update_pack_in(
       &mut widget_packs,
@@ -1084,6 +1086,184 @@ mod tests {
       tags: Vec::new(),
       repository_url: String::new(),
     }
+  }
+
+  fn widget(name: &str) -> WidgetConfig {
+    WidgetConfig {
+      name: name.to_string(),
+      html_path: format!("{name}/index.html").into(),
+      z_order: ZOrder::Normal,
+      shown_in_taskbar: false,
+      focused: false,
+      resizable: false,
+      transparent: false,
+      include_files: Vec::new(),
+      caching: WidgetCaching::default(),
+      privileges: WidgetPrivileges::default(),
+      presets: Vec::new(),
+    }
+  }
+
+  /// The widget `name` after an edit that sets it to take the focus.
+  fn focused(name: &str) -> WidgetConfig {
+    WidgetConfig {
+      focused: true,
+      ..widget(name)
+    }
+  }
+
+  /// Returns a pack set whose pack `first` has the widgets `bar` and
+  /// `clock`, and the path of that pack's config file.
+  fn pack_set_with_two_widgets(
+    test_name: &str,
+  ) -> (Arc<PackSet>, PathBuf) {
+    let config_dir = scratch_config_dir(test_name);
+    let mut widget_packs = HashMap::new();
+    let pack = add_pack(&mut widget_packs, &config_dir, "first", "first");
+
+    WidgetPackManager::update_pack_in(
+      &mut widget_packs,
+      "first",
+      UpdateWidgetPackArgs {
+        widgets: Some(vec![widget("bar"), widget("clock")]),
+        ..Default::default()
+      },
+    )
+    .unwrap();
+
+    (Arc::new(PackSet::new(widget_packs)), pack.config_path)
+  }
+
+  /// Starts an edit of the widgets of the pack `first`.
+  fn start_edit(
+    pack_set: &Arc<PackSet>,
+    edit: impl FnOnce(&WidgetPack) -> anyhow::Result<Vec<WidgetConfig>>
+      + Send
+      + 'static,
+  ) -> tokio::task::JoinHandle<anyhow::Result<()>> {
+    let pack_set = pack_set.clone();
+
+    tokio::spawn(async move {
+      WidgetPackManager::edit_widgets_in(&pack_set, "first", edit)
+        .await
+        .map(|_| ())
+    })
+  }
+
+  /// Gives the started `edits` the time to reach their wait for the hold,
+  /// lets the hold go, and waits for the edits to end.
+  async fn end_hold_once_edits_wait(
+    hold: crate::pack_set::PackSetHold,
+    edits: Vec<tokio::task::JoinHandle<anyhow::Result<()>>>,
+  ) {
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(edits.iter().all(|edit| !edit.is_finished()));
+
+    drop(hold);
+
+    for edit in edits {
+      edit.await.unwrap().unwrap();
+    }
+  }
+
+  /// The widgets of the pack `first`, in `pack_set` and in its config
+  /// file. Fails if the two differ.
+  async fn widgets_of_first(
+    pack_set: &PackSet,
+    config_path: &Path,
+  ) -> Vec<WidgetConfig> {
+    let in_set = pack_set.snapshot().await["first"].config.widgets.clone();
+    let in_file = WidgetPackManager::read_widget_pack(config_path, None)
+      .unwrap()
+      .config
+      .widgets;
+
+    assert_eq!(in_set, in_file);
+    in_set
+  }
+
+  #[tokio::test]
+  async fn two_widget_saves_that_waited_for_one_hold_are_both_kept() {
+    let (pack_set, config_path) = pack_set_with_two_widgets("two-saves");
+    let hold = pack_set.change().await.keep_held();
+
+    let edits = vec![
+      start_edit(&pack_set, |pack| {
+        WidgetPackManager::widgets_with_replaced(
+          pack,
+          "bar",
+          focused("bar"),
+        )
+      }),
+      start_edit(&pack_set, |pack| {
+        WidgetPackManager::widgets_with_replaced(
+          pack,
+          "clock",
+          focused("clock"),
+        )
+      }),
+    ];
+
+    end_hold_once_edits_wait(hold, edits).await;
+
+    assert_eq!(
+      widgets_of_first(&pack_set, &config_path).await,
+      vec![focused("bar"), focused("clock")]
+    );
+  }
+
+  #[tokio::test]
+  async fn widget_save_is_kept_by_a_delete_that_waited_behind_it() {
+    let (pack_set, config_path) = pack_set_with_two_widgets("save-delete");
+    let hold = pack_set.change().await.keep_held();
+
+    let edits = vec![
+      start_edit(&pack_set, |pack| {
+        WidgetPackManager::widgets_with_replaced(
+          pack,
+          "bar",
+          focused("bar"),
+        )
+      }),
+      start_edit(&pack_set, |pack| {
+        Ok(WidgetPackManager::widgets_without(pack, "clock"))
+      }),
+    ];
+
+    end_hold_once_edits_wait(hold, edits).await;
+
+    assert_eq!(
+      widgets_of_first(&pack_set, &config_path).await,
+      vec![focused("bar")]
+    );
+  }
+
+  #[tokio::test]
+  async fn widget_save_is_kept_by_a_new_widget_that_waited_behind_it() {
+    let (pack_set, config_path) = pack_set_with_two_widgets("save-add");
+    let hold = pack_set.change().await.keep_held();
+
+    let edits = vec![
+      start_edit(&pack_set, |pack| {
+        WidgetPackManager::widgets_with_replaced(
+          pack,
+          "bar",
+          focused("bar"),
+        )
+      }),
+      start_edit(&pack_set, |pack| {
+        let mut widgets = pack.config.widgets.clone();
+        widgets.push(widget("tray"));
+        Ok(widgets)
+      }),
+    ];
+
+    end_hold_once_edits_wait(hold, edits).await;
+
+    assert_eq!(
+      widgets_of_first(&pack_set, &config_path).await,
+      vec![focused("bar"), widget("clock"), widget("tray")]
+    );
   }
 
   /// The pack template that ships with the app.
