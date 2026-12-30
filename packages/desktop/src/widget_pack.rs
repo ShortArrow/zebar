@@ -349,6 +349,11 @@ pub struct WidgetPackManager {
   _widget_configs_change_rx: broadcast::Receiver<(String, WidgetConfig)>,
 
   pub widget_configs_change_tx: broadcast::Sender<(String, WidgetConfig)>,
+
+  _widget_pack_renames_rx: broadcast::Receiver<(String, String)>,
+
+  /// Sends the old and the new ID of a pack that was renamed.
+  pub widget_pack_renames_tx: broadcast::Sender<(String, String)>,
 }
 
 impl WidgetPackManager {
@@ -368,6 +373,9 @@ impl WidgetPackManager {
     let (widget_configs_change_tx, _widget_configs_change_rx) =
       broadcast::channel(16);
 
+    let (widget_pack_renames_tx, _widget_pack_renames_rx) =
+      broadcast::channel(16);
+
     Ok(Self {
       app_settings,
       marketplace_installer,
@@ -376,6 +384,8 @@ impl WidgetPackManager {
       widget_packs_change_tx,
       _widget_configs_change_rx,
       widget_configs_change_tx,
+      _widget_pack_renames_rx,
+      widget_pack_renames_tx,
     })
   }
 
@@ -698,6 +708,12 @@ impl WidgetPackManager {
 
     if let Some(new_settings) = new_settings {
       self.app_settings.write_settings(new_settings).await?;
+    }
+
+    if pack.id != pack_id {
+      let _ = self
+        .widget_pack_renames_tx
+        .send((pack_id.to_string(), pack.id.clone()));
     }
 
     Ok(pack)

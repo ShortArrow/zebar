@@ -282,6 +282,8 @@ fn listen_events(
     widget_pack_manager.widget_configs_change_tx.subscribe();
   let mut widget_packs_change_rx =
     widget_pack_manager.widget_packs_change_tx.subscribe();
+  let mut widget_pack_renames_rx =
+    widget_pack_manager.widget_pack_renames_tx.subscribe();
 
   task::spawn(async move {
     loop {
@@ -315,6 +317,10 @@ fn listen_events(
           widget_factory
             .relaunch_by_name(&pack_id, &changed_config.name)
             .await
+        },
+        Ok((old_id, new_id)) = widget_pack_renames_rx.recv() => {
+          info!("Widget pack renamed.");
+          widget_factory.follow_pack_rename(&old_id, &new_id).await
         },
         Some(provider_emission) = emit_rx.recv() => {
           info!("Provider emission: {:?}", provider_emission);
