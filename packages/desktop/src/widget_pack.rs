@@ -8,7 +8,7 @@ use std::{
 use anyhow::Context;
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{broadcast, Mutex};
+use tokio::sync::broadcast;
 
 use crate::{
   app_settings::{AppSettings, AppSettingsValue, VERSION_NUMBER},
@@ -16,6 +16,7 @@ use crate::{
     instantiate_template, read_and_parse_json, LengthValue, PathExt,
   },
   marketplace_installer::{MarketplaceInstaller, MarketplacePackMetadata},
+  pack_set::{PackSet, PackSetHold},
 };
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -337,8 +338,8 @@ pub struct WidgetPackManager {
   /// Reference to `MarketplaceInstaller`.
   marketplace_installer: Arc<MarketplaceInstaller>,
 
-  /// Map of widget packs by their ID's.
-  pub widget_packs: Arc<Mutex<HashMap<String, WidgetPack>>>,
+  /// Widget packs by their ID's.
+  widget_packs: PackSet,
 
   _widget_packs_change_rx:
     broadcast::Receiver<HashMap<String, WidgetPack>>,
@@ -349,11 +350,16 @@ pub struct WidgetPackManager {
   _widget_configs_change_rx: broadcast::Receiver<(String, WidgetConfig)>,
 
   pub widget_configs_change_tx: broadcast::Sender<(String, WidgetConfig)>,
+}
 
-  _widget_pack_renames_rx: broadcast::Receiver<(String, String)>,
-
-  /// Sends the old and the new ID of a pack that was renamed.
-  pub widget_pack_renames_tx: broadcast::Sender<(String, String)>,
+/// The rename of a pack that the pack's open widgets have yet to follow.
+///
+/// While it lives, the packs stay as the rename left them: creating,
+/// renaming, deleting, registering and reloading packs wait.
+pub struct PackRename {
+  pub old_id: String,
+  pub new_id: String,
+  _packs: PackSetHold,
 }
 
 /// A custom pack after an update, with what follows from the update.
@@ -387,19 +393,14 @@ impl WidgetPackManager {
     let (widget_configs_change_tx, _widget_configs_change_rx) =
       broadcast::channel(16);
 
-    let (widget_pack_renames_tx, _widget_pack_renames_rx) =
-      broadcast::channel(16);
-
     Ok(Self {
       app_settings,
       marketplace_installer,
-      widget_packs: Arc::new(Mutex::new(widget_packs)),
+      widget_packs: PackSet::new(widget_packs),
       _widget_packs_change_rx,
       widget_packs_change_tx,
       _widget_configs_change_rx,
       widget_configs_change_tx,
-      _widget_pack_renames_rx,
-      widget_pack_renames_tx,
     })
   }
 
@@ -411,7 +412,7 @@ impl WidgetPackManager {
     )?;
 
     {
-      let mut widget_packs = self.widget_packs.lock().await;
+      let mut widget_packs = self.widget_packs.change().await;
       *widget_packs = new_widget_packs.clone();
     }
 
@@ -553,7 +554,7 @@ impl WidgetPackManager {
 
   /// Returns all widget packs as a hashmap.
   pub async fn widget_packs(&self) -> HashMap<String, WidgetPack> {
-    self.widget_packs.lock().await.clone()
+    self.widget_packs.snapshot().await
   }
 
   /// Finds a widget pack by ID.
@@ -561,7 +562,7 @@ impl WidgetPackManager {
     &self,
     pack_id: &str,
   ) -> Option<WidgetPack> {
-    let widget_packs = self.widget_packs.lock().await;
+    let widget_packs = self.widget_packs.snapshot().await;
     widget_packs.get(pack_id).cloned()
   }
 
@@ -626,7 +627,7 @@ impl WidgetPackManager {
     let template_dir =
       self.app_settings.template_dir(Path::new("pack-template"))?;
 
-    let mut widget_packs = self.widget_packs.lock().await;
+    let mut widget_packs = self.widget_packs.change().await;
 
     let pack = Self::create_pack_in(
       &mut widget_packs,
@@ -697,42 +698,44 @@ impl WidgetPackManager {
   }
 
   /// Updates a widget pack.
+  ///
+  /// Returns the updated pack and, if the update renamed it, the rename
+  /// for the pack's open widgets to follow.
   pub async fn update_widget_pack(
     &self,
     pack_id: &str,
     args: UpdateWidgetPackArgs,
-  ) -> anyhow::Result<WidgetPack> {
+  ) -> anyhow::Result<(WidgetPack, Option<PackRename>)> {
     let settings = self.app_settings.value.lock().await.clone();
+    let mut widget_packs = self.widget_packs.change().await;
 
     let PackUpdate {
       pack,
       new_settings,
       rename,
-    } = {
-      let mut widget_packs = self.widget_packs.lock().await;
+    } = Self::update_pack_and_startup_in(
+      &mut widget_packs,
+      &settings,
+      pack_id,
+      args,
+    )?;
 
-      let updated = Self::update_pack_and_startup_in(
-        &mut widget_packs,
-        &settings,
-        pack_id,
-        args,
-      )?;
+    // Broadcast the change.
+    let _ = self.widget_packs_change_tx.send(widget_packs.clone());
 
-      // Broadcast the change.
-      let _ = self.widget_packs_change_tx.send(widget_packs.clone());
-
-      updated
-    };
+    let packs = widget_packs.keep_held();
 
     if let Some(new_settings) = new_settings {
       self.app_settings.write_settings(new_settings).await?;
     }
 
-    if let Some(rename) = rename {
-      let _ = self.widget_pack_renames_tx.send(rename);
-    }
+    let rename = rename.map(|(old_id, new_id)| PackRename {
+      old_id,
+      new_id,
+      _packs: packs,
+    });
 
-    Ok(pack)
+    Ok((pack, rename))
   }
 
   /// Applies `args` to the custom pack `pack_id` as `update_pack_in`
@@ -829,7 +832,7 @@ impl WidgetPackManager {
 
     // Remove the pack from state.
     {
-      let mut widget_packs = self.widget_packs.lock().await;
+      let mut widget_packs = self.widget_packs.change().await;
       widget_packs.remove(pack_id);
 
       // Broadcast the change.
@@ -961,7 +964,7 @@ impl WidgetPackManager {
 
   /// Registers a newly installed widget pack.
   pub async fn register_widget_pack(&self, pack: WidgetPack) {
-    let mut widget_packs = self.widget_packs.lock().await;
+    let mut widget_packs = self.widget_packs.change().await;
     widget_packs.insert(pack.id.clone(), pack);
 
     // Broadcast the change.

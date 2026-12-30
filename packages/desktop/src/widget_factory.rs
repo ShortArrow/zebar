@@ -31,8 +31,8 @@ use crate::{
   common::PathExt,
   monitor_state::{Monitor, MonitorState},
   widget_pack::{
-    AnchorPoint, DockConfig, DockEdge, WidgetConfig, WidgetPack,
-    WidgetPackManager, WidgetPlacement, ZOrder,
+    AnchorPoint, DockConfig, DockEdge, PackRename, WidgetConfig,
+    WidgetPack, WidgetPackManager, WidgetPlacement, ZOrder,
   },
 };
 
@@ -930,11 +930,14 @@ impl WidgetFactory {
   /// again under the new ID, as `rename_steps` orders it. If the data
   /// cannot be moved, the widgets open without it and the data stays
   /// under the old ID.
-  pub async fn follow_pack_rename(
-    &self,
-    old_id: &str,
-    new_id: &str,
-  ) -> anyhow::Result<()> {
+  ///
+  /// `rename` keeps the packs as the rename left them until this is
+  /// done, so the pack still has its new ID when its widgets open.
+  pub async fn follow_pack_rename(&self, rename: PackRename) {
+    let (old_id, new_id) =
+      (rename.old_id.as_str(), rename.new_id.as_str());
+    info!("Following the rename of pack {} to {}.", old_id, new_id);
+
     let widgets = {
       let mut widget_states = self.widget_states.lock().await;
 
@@ -979,8 +982,6 @@ impl WidgetFactory {
         }
       }
     }
-
-    Ok(())
   }
 
   /// Moves the browser data of the pack `old_id` to `new_id`, waiting for
