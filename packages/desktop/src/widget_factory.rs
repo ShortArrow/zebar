@@ -121,8 +121,9 @@ enum CacheMove {
   SharedWithAnotherPack,
 }
 
-/// Browser data of a renamed pack that stayed under the pack's old ID,
-/// while the pack's widgets opened under the new ID without it.
+/// A try to move the browser data of a renamed pack that failed, so that
+/// the pack's widgets opened under the new ID without the data. The data,
+/// if the pack had any, stayed under the old ID.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PackDataStayed {
@@ -132,7 +133,7 @@ pub struct PackDataStayed {
   /// The ID the pack has now.
   pub new_id: String,
 
-  /// The folder the data was in before the try to move it.
+  /// The folder of the old ID.
   pub old_dir: PathBuf,
 
   /// Whether `old_dir` is there after the try, so that the data can be

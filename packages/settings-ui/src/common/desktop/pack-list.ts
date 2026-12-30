@@ -134,8 +134,9 @@ export type PackDataStayed = {
  * pack was not moved, where it is and how to get it back. The steps hold
  * only while the pack keeps the name it was given: after another rename
  * they would put the data under a name the pack no longer has. When the
- * folder the data was in is gone, the words give neither a place nor
- * steps, since following them would leave the pack without its folder.
+ * old folder is not there, the words give neither a place nor steps,
+ * since following them would leave the pack without its folder, and do
+ * not say that data was there: the pack may never have had any.
  */
 export function packDataStayedNotice(stayed: PackDataStayed): {
   title: string;
@@ -146,7 +147,7 @@ export function packDataStayedNotice(stayed: PackDataStayed): {
   if (!stayed.oldDirExists) {
     return {
       title,
-      description: `The folder it was in, ${stayed.oldDir}, is not there now. Zebar's log has the reason.`,
+      description: `There is no folder ${stayed.oldDir} to take it from. Zebar's log has the reason.`,
     };
   }
 

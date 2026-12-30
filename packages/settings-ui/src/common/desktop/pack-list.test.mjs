@@ -212,7 +212,7 @@ test('data that stayed is told with where it is, and with steps for as long as t
   });
 });
 
-test('data whose old folder is gone is told without a place or steps', () => {
+test('a move that failed with no old folder is told without a place, steps or a claim that data was there', () => {
   const notice = packDataStayedNotice({
     oldId: 'first',
     newId: 'third',
@@ -225,7 +225,7 @@ test('data whose old folder is gone is told without a place or steps', () => {
     title:
       'The saved data of the pack renamed from first to third was not moved.',
     description:
-      "The folder it was in, C:\\cache\\first, is not there now. Zebar's log has the reason.",
+      "There is no folder C:\\cache\\first to take it from. Zebar's log has the reason.",
   });
 });
 
