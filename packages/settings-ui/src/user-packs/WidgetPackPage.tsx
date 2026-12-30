@@ -19,7 +19,11 @@ import { IconPlus, IconTrash } from '@tabler/icons-solidjs';
 import { createMemo, Show } from 'solid-js';
 
 import { AppBreadcrumbs, CreateWidgetArgs, useUserPacks } from '~/common';
-import { saveAndFollowRename } from '~/common/desktop/pack-list';
+import {
+  packFieldsToSave,
+  reportingFailure,
+  saveAndFollowRename,
+} from '~/common/desktop/pack-list';
 import { CreateWidgetDialog, DeleteWidgetDialog } from './dialogs';
 import { WidgetPackForm } from './WidgetPackForm';
 
@@ -43,16 +47,21 @@ export function WidgetPackPage() {
     () => selectedPack()?.type === 'marketplace',
   );
 
-  async function onCreateWidget(args: CreateWidgetArgs) {
-    try {
-      await userPacks.createWidget(args);
-    } catch (err) {
+  /** Shows a failure of the app to save under `title`. */
+  function showFailure(title: string) {
+    return (err: unknown) =>
       toaster.show({
-        title: 'The widget was not created.',
+        title,
         description: String(err),
         variant: 'destructive',
       });
-    }
+  }
+
+  async function onCreateWidget(args: CreateWidgetArgs) {
+    await reportingFailure(
+      () => userPacks.createWidget(args),
+      showFailure('The widget was not created.'),
+    );
   }
 
   return (
@@ -75,11 +84,12 @@ export function WidgetPackPage() {
           onChange={form => {
             if (form.isDirty() && !form.hasError()) {
               const shownPackId = selectedPack().id;
-              const args = { ...selectedPack(), ...form.value };
+              const args = packFieldsToSave(form.value);
 
               saveAndFollowRename({
                 shownPackId,
                 save: () => userPacks.updatePack(shownPackId, args),
+                reportFailure: showFailure('The pack was not saved.'),
                 currentPath: () => location.pathname,
                 navigate,
               });
@@ -142,12 +152,18 @@ export function WidgetPackPage() {
                         </AlertDialogTrigger>
                         <DeleteWidgetDialog
                           widget={config}
-                          onDelete={() =>
-                            userPacks.deleteWidget(
-                              selectedPack().id,
-                              config.name,
-                            )
-                          }
+                          onDelete={() => {
+                            const packId = selectedPack().id;
+
+                            reportingFailure(
+                              () =>
+                                userPacks.deleteWidget(
+                                  packId,
+                                  config.name,
+                                ),
+                              showFailure('The widget was not deleted.'),
+                            );
+                          }}
                         />
                       </AlertDialog>
                     </TableCell>

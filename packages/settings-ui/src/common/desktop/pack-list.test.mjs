@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  packFieldsToSave,
   pagePathAfterUpdate,
+  reportingFailure,
   saveAndFollowRename,
   withoutWidget,
 } from './pack-list.ts';
@@ -97,5 +99,68 @@ test('a rename saved after the person opened another page does not move them', a
   finishSave(pack('third', []));
   await saving;
 
+  assert.deepEqual(moves, []);
+});
+
+test('a save of the pack form sends the form fields and not the widgets the window loaded', () => {
+  const fields = {
+    name: 'first',
+    version: '0.0.0',
+    description: 'A pack.',
+    tags: ['bar'],
+    previewImages: ['preview.png'],
+    repositoryUrl: 'https://example.com/first',
+  };
+
+  const sent = packFieldsToSave({
+    ...pack('first', ['main']),
+    type: 'custom',
+    ...fields,
+  });
+
+  assert.deepEqual(sent, fields);
+});
+
+test('a save that works gives its result and reports nothing', async () => {
+  const failures = [];
+
+  const result = await reportingFailure(
+    async () => 'saved',
+    err => failures.push(err),
+  );
+
+  assert.equal(result, 'saved');
+  assert.deepEqual(failures, []);
+});
+
+test('a save that fails is reported once and is not rejected', async () => {
+  const failures = [];
+
+  const result = await reportingFailure(
+    async () => {
+      throw 'Custom widget pack not found: second';
+    },
+    err => failures.push(err),
+  );
+
+  assert.equal(result, undefined);
+  assert.deepEqual(failures, ['Custom widget pack not found: second']);
+});
+
+test('a pack save that fails is reported and does not move the page', async () => {
+  const { moves, navigate } = recordedMoves();
+  const failures = [];
+
+  await saveAndFollowRename({
+    shownPackId: 'first',
+    save: async () => {
+      throw 'Custom widget pack not found: first';
+    },
+    reportFailure: err => failures.push(err),
+    currentPath: () => '/packs/first',
+    navigate,
+  });
+
+  assert.deepEqual(failures, ['Custom widget pack not found: first']);
   assert.deepEqual(moves, []);
 });

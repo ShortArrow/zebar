@@ -23,11 +23,11 @@ export type CreateWidgetPackArgs = {
 
 export type UpdateWidgetPackArgs = {
   name?: string;
+  version?: string;
   description?: string;
   tags?: string[];
   previewImages?: string[];
   repositoryUrl?: string;
-  widgets?: string[];
 };
 
 export type CreateWidgetArgs = {

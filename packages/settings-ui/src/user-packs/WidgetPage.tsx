@@ -5,6 +5,7 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
+  toaster,
 } from '@glzr/components';
 import { useParams } from '@solidjs/router';
 import { IconChevronDown } from '@tabler/icons-solidjs';
@@ -19,6 +20,7 @@ import {
 
 import { WidgetConfigForm } from './WidgetConfigForm';
 import { AppBreadcrumbs, useUserPacks } from '~/common';
+import { reportingFailure } from '~/common/desktop/pack-list';
 
 export function WidgetPage() {
   const params = useParams();
@@ -115,10 +117,18 @@ export function WidgetPage() {
                 disabled={selectedPack().type === 'marketplace'}
                 onChange={form => {
                   if (form.isDirty() && !form.hasError()) {
-                    updateWidgetConfig(
-                      selectedPack().id,
-                      form.value.name,
-                      form.value,
+                    const packId = selectedPack().id;
+                    const config = form.value;
+
+                    reportingFailure(
+                      () =>
+                        updateWidgetConfig(packId, config.name, config),
+                      err =>
+                        toaster.show({
+                          title: 'The widget was not saved.',
+                          description: String(err),
+                          variant: 'destructive',
+                        }),
                     );
                   }
                 }}
