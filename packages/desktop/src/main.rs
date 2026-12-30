@@ -27,7 +27,9 @@ use crate::{
   providers::{ProviderEmission, ProviderManager},
   shell_state::ShellState,
   sys_tray::SysTray,
-  widget_factory::{WidgetFactory, WidgetOpenOptions},
+  widget_factory::{
+    WidgetFactory, WidgetOpenOptions, PACK_DATA_STAYED_EVENT,
+  },
   widget_pack::{
     MonitorSelection, WidgetPack, WidgetPackManager, WidgetPlacement,
   },
@@ -304,7 +306,7 @@ fn listen_events(
           // Addressed to the settings window, which shows it. As with the
           // app's other events, a widget page that listens for this name
           // without a target gets it too.
-          let _ = app_handle.emit_to("settings", "pack-data-stayed", stayed);
+          let _ = app_handle.emit_to("settings", PACK_DATA_STAYED_EVENT, stayed);
           Ok(())
         },
         Ok(_) = settings_change_rx.recv() => {

@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import {
+  PACK_DATA_STAYED_EVENT,
   packDataStayedNotice,
   packFieldsToSave,
   pagePathAfterUpdate,
@@ -194,7 +195,7 @@ test('every page call that changes a pack hands its failure to a report', () => 
   assert.deepEqual(unreported, []);
 });
 
-test('data that stayed under the old name is told with where it is and what to do', () => {
+test('data that stayed is told with where it is, and with steps for as long as the pack keeps its name', () => {
   const notice = packDataStayedNotice({
     oldId: 'first',
     newId: 'third',
@@ -203,8 +204,31 @@ test('data that stayed under the old name is told with where it is and what to d
   });
 
   assert.deepEqual(notice, {
-    title: 'The saved data of pack third was not moved.',
+    title:
+      'The saved data of the pack renamed from first to third was not moved.',
     description:
-      'It is still in C:\\cache\\first. To use it, quit Zebar, move the folder C:\\cache\\third away and rename the first folder to third.',
+      'It is still in C:\\cache\\first. Only while the pack is still named third: to use the data, quit Zebar, move the folder C:\\cache\\third away and rename the first folder to third. If the pack has been renamed again, do not follow these steps.',
   });
+});
+
+test('the app sends the notice of data that stayed under the name the settings window listens for', () => {
+  const read = path =>
+    readFileSync(new URL(path, import.meta.url), 'utf8');
+  const factory = read('../../../../desktop/src/widget_factory.rs');
+  const main = read('../../../../desktop/src/main.rs');
+  const listener = read('./UserPacksContext.tsx');
+
+  assert.ok(
+    factory.includes(
+      `pub const PACK_DATA_STAYED_EVENT: &str = "${PACK_DATA_STAYED_EVENT}";`,
+    ),
+  );
+  assert.match(
+    main,
+    /emit_to\(\s*"settings",\s*PACK_DATA_STAYED_EVENT,\s*stayed,?\s*\)/,
+  );
+  assert.match(
+    listener,
+    /listen\(\s*PACK_DATA_STAYED_EVENT,[\s\S]{0,120}?packDataStayedNotice\(event\.payload\)/,
+  );
 });

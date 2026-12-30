@@ -159,6 +159,26 @@ impl PackDataStayed {
   }
 }
 
+/// Name of the event that tells the settings window of a
+/// `PackDataStayed`.
+pub const PACK_DATA_STAYED_EVENT: &str = "pack-data-stayed";
+
+/// Sends on `data_stayed_tx` what `PackDataStayed::after` gives for the
+/// same arguments, if anything.
+fn tell_if_data_stayed(
+  data_stayed_tx: &broadcast::Sender<PackDataStayed>,
+  moved: &Result<CacheMove, String>,
+  cache_dir: &Path,
+  old_id: &str,
+  new_id: &str,
+) {
+  if let Some(stayed) =
+    PackDataStayed::after(moved, cache_dir, old_id, new_id)
+  {
+    let _ = data_stayed_tx.send(stayed);
+  }
+}
+
 /// One step of making a pack's open widgets and browser data follow its
 /// rename.
 #[derive(Debug, PartialEq)]
@@ -1073,11 +1093,13 @@ impl WidgetFactory {
       ),
     }
 
-    if let Some(stayed) =
-      PackDataStayed::after(&moved, &cache_dir, old_id, new_id)
-    {
-      let _ = self.data_stayed_tx.send(stayed);
-    }
+    tell_if_data_stayed(
+      &self.data_stayed_tx,
+      &moved,
+      &cache_dir,
+      old_id,
+      new_id,
+    );
   }
 
   /// Returns the steps that make `widgets`, the open widgets of a renamed
@@ -1721,6 +1743,68 @@ mod tests {
         "newDir": "third-dir",
       })
     );
+  }
+
+  #[test]
+  fn data_that_could_not_be_moved_reaches_the_channel() {
+    let (data_stayed_tx, mut data_stayed_rx) = broadcast::channel(1);
+    let cache_dir = Path::new("cache");
+
+    tell_if_data_stayed(
+      &data_stayed_tx,
+      &Err("in use".to_string()),
+      cache_dir,
+      "first",
+      "third",
+    );
+
+    assert_eq!(
+      data_stayed_rx.try_recv().ok(),
+      PackDataStayed::after(
+        &Err("in use".to_string()),
+        cache_dir,
+        "first",
+        "third"
+      )
+    );
+  }
+
+  #[test]
+  fn data_that_moved_does_not_reach_the_channel() {
+    let (data_stayed_tx, mut data_stayed_rx) = broadcast::channel(1);
+
+    tell_if_data_stayed(
+      &data_stayed_tx,
+      &Ok(CacheMove::Moved),
+      Path::new("cache"),
+      "first",
+      "third",
+    );
+
+    assert!(data_stayed_rx.try_recv().is_err());
+  }
+
+  /// The source of this file above its tests.
+  fn source_above_tests() -> &'static str {
+    include_str!("widget_factory.rs")
+      .split("\nmod tests {")
+      .next()
+      .unwrap()
+  }
+
+  #[test]
+  fn follow_tries_the_move_as_often_as_the_constants_say() {
+    let follow = source_above_tests()
+      .split("async fn move_pack_cache_and_tell")
+      .nth(1)
+      .unwrap()
+      .split("\n  }\n")
+      .next()
+      .unwrap();
+
+    assert!(follow.contains("CACHE_MOVE_ATTEMPTS,\n"));
+    assert!(follow.contains("CACHE_MOVE_PAUSE,\n"));
+    assert!(follow.contains("tell_if_data_stayed(\n"));
   }
 
   #[test]

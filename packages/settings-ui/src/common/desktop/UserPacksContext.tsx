@@ -13,6 +13,7 @@ import type { Widget, WidgetConfig, WidgetPack } from 'zebar';
 
 import { toaster } from '@glzr/components';
 import {
+  PACK_DATA_STAYED_EVENT,
   packDataStayedNotice,
   withoutWidget,
   type PackDataStayed,
@@ -110,7 +111,7 @@ export function UserPacksProvider(props: { children: JSX.Element }) {
   });
 
   // Tell of saved data that did not follow the rename of its pack.
-  listen('pack-data-stayed', (event: Event<PackDataStayed>) => {
+  listen(PACK_DATA_STAYED_EVENT, (event: Event<PackDataStayed>) => {
     toaster.show({
       ...packDataStayedNotice(event.payload),
       variant: 'destructive',
