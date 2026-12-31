@@ -1,6 +1,7 @@
 use std::{
   collections::HashMap,
   fmt::{self, Display},
+  future::Future,
   str::FromStr,
   sync::Arc,
 };
@@ -353,12 +354,11 @@ impl SysTray {
           let _ = app_settings.reload().await;
           let _ = widget_pack_manager.reload().await;
 
-          // Widgets load their files from the asset server, so it is
-          // started again if it failed while Zebar launched.
-          let server_res = ensure_asset_server().await;
-          let relaunch_res = widget_factory.relaunch_all().await;
-          widget_factory.retry_failed_startup().await;
-          server_res.and(relaunch_res)
+          start_server_then_relaunch(
+            ensure_asset_server(),
+            widget_factory.relaunch_all(),
+          )
+          .await
         }
         MenuEvent::OpenSettings => {
           Self::open_settings_window(&app_handle, SettingsRoute::Index)
@@ -660,5 +660,105 @@ impl SysTray {
     }
 
     Ok(widget_menu.build()?)
+  }
+}
+
+/// Runs `start_server` and then `relaunch`, the two steps that bring
+/// widgets back on a reload.
+///
+/// Widgets load their files from the asset server, so it is started
+/// before they are relaunched. Widgets are relaunched even when the
+/// server cannot start. The server's error is returned first; a relaunch
+/// error that it would hide is logged.
+async fn start_server_then_relaunch(
+  start_server: impl Future<Output = anyhow::Result<()>>,
+  relaunch: impl Future<Output = anyhow::Result<()>>,
+) -> anyhow::Result<()> {
+  let server_res = start_server.await;
+  let relaunch_res = relaunch.await;
+
+  if let (Err(_), Err(err)) = (&server_res, &relaunch_res) {
+    error!("Failed to relaunch widgets: {:?}", err);
+  }
+
+  server_res.and(relaunch_res)
+}
+
+#[cfg(test)]
+mod tests {
+  use std::sync::Mutex;
+
+  use super::*;
+
+  async fn step(
+    log: &Mutex<Vec<&'static str>>,
+    name: &'static str,
+    fails: bool,
+  ) -> anyhow::Result<()> {
+    log.lock().unwrap().push(name);
+
+    if fails {
+      bail!("{name} failed");
+    }
+
+    Ok(())
+  }
+
+  #[tokio::test]
+  async fn reload_starts_the_asset_server_before_it_relaunches_widgets() {
+    let log = Mutex::new(Vec::new());
+
+    let res = start_server_then_relaunch(
+      step(&log, "server", false),
+      step(&log, "relaunch", false),
+    )
+    .await;
+
+    assert!(res.is_ok());
+    assert_eq!(*log.lock().unwrap(), vec!["server", "relaunch"]);
+  }
+
+  #[tokio::test]
+  async fn reload_relaunches_widgets_when_the_asset_server_cannot_start() {
+    let log = Mutex::new(Vec::new());
+
+    let res = start_server_then_relaunch(
+      step(&log, "server", true),
+      step(&log, "relaunch", false),
+    )
+    .await;
+
+    assert_eq!(res.unwrap_err().to_string(), "server failed");
+    assert_eq!(*log.lock().unwrap(), vec!["server", "relaunch"]);
+  }
+
+  #[tokio::test]
+  async fn reload_reports_a_relaunch_that_failed() {
+    let log = Mutex::new(Vec::new());
+
+    let res = start_server_then_relaunch(
+      step(&log, "server", false),
+      step(&log, "relaunch", true),
+    )
+    .await;
+
+    assert_eq!(res.unwrap_err().to_string(), "relaunch failed");
+  }
+
+  /// Reads the source: the menu event needs a Tauri app handle to run.
+  #[test]
+  fn the_reload_menu_event_starts_the_asset_server_and_relaunches() {
+    let source = include_str!("sys_tray.rs").replace("\r\n", "\n");
+    let arm = source
+      .split("MenuEvent::ReloadConfigs => {")
+      .nth(1)
+      .unwrap()
+      .split("MenuEvent::OpenSettings")
+      .next()
+      .unwrap();
+
+    assert!(arm.contains(
+      "start_server_then_relaunch(\n            ensure_asset_server(),\n            widget_factory.relaunch_all(),\n          )\n          .await"
+    ));
   }
 }

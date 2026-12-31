@@ -1,8 +1,6 @@
 use std::{
   collections::HashMap,
-  fs,
-  future::Future,
-  io,
+  fs, io,
   path::{Path, PathBuf},
   sync::{
     atomic::{AtomicU32, Ordering},
@@ -28,7 +26,7 @@ use crate::common::macos::WindowExtMacOs;
 #[cfg(target_os = "windows")]
 use crate::common::windows::{remove_app_bar, WindowExtWindows};
 use crate::{
-  app_settings::{AppSettings, StartupConfig},
+  app_settings::AppSettings,
   asset_server::create_init_url,
   common::PathExt,
   monitor_state::{Monitor, MonitorState},
@@ -74,9 +72,6 @@ pub struct WidgetFactory {
 
   /// Map of widget ID's to their states.
   widget_states: Arc<Mutex<HashMap<String, WidgetState>>>,
-
-  /// Startup presets that failed to open, retried on the next reload.
-  failed_startup_configs: Mutex<Vec<StartupConfig>>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -301,7 +296,6 @@ impl WidgetFactory {
       monitor_state,
       widget_count: Arc::new(AtomicU32::new(0)),
       widget_states: Arc::new(Mutex::new(HashMap::new())),
-      failed_startup_configs: Mutex::new(Vec::new()),
     }
   }
 
@@ -332,38 +326,7 @@ impl WidgetFactory {
   }
 
   /// Opens widget from a resolved widget pack and widget name.
-  ///
-  /// A preset that opens is no longer retried by `retry_failed_startup`,
-  /// so that one the user opened by hand and closed stays closed.
   pub async fn start_widget_by_pack(
-    &self,
-    widget_pack: &WidgetPack,
-    widget_name: &str,
-    open_options: &WidgetOpenOptions,
-    is_preview: bool,
-  ) -> anyhow::Result<()> {
-    self
-      .open_widget_by_pack(
-        widget_pack,
-        widget_name,
-        open_options,
-        is_preview,
-      )
-      .await?;
-
-    if let WidgetOpenOptions::Preset(preset) = open_options {
-      forget_opened_preset(
-        &mut *self.failed_startup_configs.lock().await,
-        &widget_pack.id,
-        widget_name,
-        preset,
-      );
-    }
-
-    Ok(())
-  }
-
-  async fn open_widget_by_pack(
     &self,
     widget_pack: &WidgetPack,
     widget_name: &str,
@@ -489,30 +452,18 @@ impl WidgetFactory {
       )
       .build()?;
 
-      // A step that fails from here on closes the window: it is not yet
-      // in the widget states, so nothing else would.
-      let close_window = || {
-        let _ = window.destroy();
-      };
-
       // Widget coordinates might be modified when docked to an edge.
       let (size, position) = match placement.dock_to_edge.enabled {
         false => (coordinates.size, coordinates.position),
-        true => or_close(
-          self.dock_to_edge(
-            &window,
-            &placement.dock_to_edge,
-            &coordinates,
-          ),
-          close_window,
+        true => self.dock_to_edge(
+          &window,
+          &placement.dock_to_edge,
+          &coordinates,
         )?,
       };
 
       // Adjust the z-order of the window.
-      or_close(
-        Self::set_z_order(&window, &widget_config.z_order, placement),
-        close_window,
-      )?;
+      Self::set_z_order(&window, &widget_config.z_order, placement)?;
 
       info!("Positioning widget to {:?} {:?}", size, position);
 
@@ -550,10 +501,8 @@ impl WidgetFactory {
       #[cfg(target_os = "windows")]
       {
         state.window_handle = {
-          let handle = or_close(
-            window.hwnd().context("Failed to get window handle."),
-            close_window,
-          )?;
+          let handle =
+            window.hwnd().context("Failed to get window handle.")?;
 
           Some(handle.0 as isize)
         };
@@ -748,54 +697,24 @@ impl WidgetFactory {
   }
 
   /// Opens presets that are configured to be launched on startup.
-  ///
-  /// Presets that fail to open are kept for `retry_failed_startup`.
   pub async fn startup(&self) -> anyhow::Result<()> {
     let startup_configs = self.app_settings.startup_configs().await;
-    self.start_startup_configs(startup_configs).await;
+
+    for startup_config in startup_configs {
+      if let Err(err) = self
+        .start_widget_by_id(
+          &startup_config.pack,
+          &startup_config.widget,
+          &WidgetOpenOptions::Preset(startup_config.preset),
+          false,
+        )
+        .await
+      {
+        tracing::error!("Failed to start widget on startup: {:?}", err);
+      }
+    }
+
     Ok(())
-  }
-
-  /// Opens the startup presets that failed to open last time, e.g.
-  /// because the webview could not be created while Zebar launched.
-  ///
-  /// A preset that has left the startup list since then is dropped, not
-  /// opened.
-  pub async fn retry_failed_startup(&self) {
-    let failed_configs =
-      std::mem::take(&mut *self.failed_startup_configs.lock().await);
-    let current_configs = self.app_settings.startup_configs().await;
-
-    self
-      .start_startup_configs(still_in_startup(
-        failed_configs,
-        &current_configs,
-      ))
-      .await;
-  }
-
-  async fn start_startup_configs(
-    &self,
-    startup_configs: Vec<StartupConfig>,
-  ) {
-    let failed_configs =
-      start_each_keeping_failures(startup_configs, |config| async move {
-        self
-          .start_widget_by_id(
-            &config.pack,
-            &config.widget,
-            &WidgetOpenOptions::Preset(config.preset),
-            false,
-          )
-          .await
-      })
-      .await;
-
-    self
-      .failed_startup_configs
-      .lock()
-      .await
-      .extend(failed_configs);
   }
 
   fn initialization_script(
@@ -1377,66 +1296,6 @@ impl WidgetFactory {
   pub async fn state_by_id(&self, widget_id: &str) -> Option<WidgetState> {
     self.widget_states.lock().await.get(widget_id).cloned()
   }
-}
-
-/// Runs `start` for each startup preset in order and returns the presets
-/// whose start failed. A failure does not stop the ones after it.
-async fn start_each_keeping_failures<F, Fut>(
-  configs: Vec<StartupConfig>,
-  mut start: F,
-) -> Vec<StartupConfig>
-where
-  F: FnMut(StartupConfig) -> Fut,
-  Fut: Future<Output = anyhow::Result<()>>,
-{
-  let mut failed = Vec::new();
-
-  for config in configs {
-    if let Err(err) = start(config.clone()).await {
-      tracing::error!("Failed to start widget on startup: {:?}", err);
-      failed.push(config);
-    }
-  }
-
-  failed
-}
-
-/// Returns the presets of `failed` that are in the startup list `current`.
-fn still_in_startup(
-  failed: Vec<StartupConfig>,
-  current: &[StartupConfig],
-) -> Vec<StartupConfig> {
-  failed
-    .into_iter()
-    .filter(|config| current.contains(config))
-    .collect()
-}
-
-/// Removes the preset `preset` of the widget `widget` in the pack `pack`
-/// from the startup presets that failed to open.
-fn forget_opened_preset(
-  failed: &mut Vec<StartupConfig>,
-  pack: &str,
-  widget: &str,
-  preset: &str,
-) {
-  failed.retain(|config| {
-    !(config.pack == pack
-      && config.widget == widget
-      && config.preset == preset)
-  });
-}
-
-/// Returns `result`, and runs `close` first if it is an error.
-fn or_close<T>(
-  result: anyhow::Result<T>,
-  close: impl FnOnce(),
-) -> anyhow::Result<T> {
-  if result.is_err() {
-    close();
-  }
-
-  result
 }
 
 #[cfg(test)]
@@ -2036,114 +1895,5 @@ mod tests {
     assert_eq!(moved, CacheMove::Moved);
     assert_eq!(read_cache(&cache_dir, "third").as_deref(), Some("kept"));
     assert!(!cache_dir.join("first").exists());
-  }
-
-  fn startup_config(pack: &str, widget: &str) -> StartupConfig {
-    StartupConfig {
-      pack: pack.to_string(),
-      widget: widget.to_string(),
-      preset: "default".to_string(),
-    }
-  }
-
-  #[tokio::test]
-  async fn startup_widgets_that_fail_to_open_are_kept_and_the_rest_open() {
-    let configs = vec![
-      startup_config("first", "bar"),
-      startup_config("second", "bar"),
-      startup_config("third", "bar"),
-    ];
-    let started = std::sync::Mutex::new(Vec::new());
-
-    let failed = start_each_keeping_failures(configs, |config| {
-      started.lock().unwrap().push(config.pack.clone());
-      async move {
-        if config.pack == "second" {
-          anyhow::bail!("no webview");
-        }
-        Ok(())
-      }
-    })
-    .await;
-
-    assert_eq!(*started.lock().unwrap(), vec!["first", "second", "third"]);
-    assert_eq!(failed, vec![startup_config("second", "bar")]);
-  }
-
-  #[tokio::test]
-  async fn startup_widgets_that_open_are_not_kept() {
-    let failed = start_each_keeping_failures(
-      vec![startup_config("first", "bar")],
-      |_| async { Ok(()) },
-    )
-    .await;
-
-    assert_eq!(failed, vec![]);
-  }
-
-  #[test]
-  fn a_failed_startup_widget_is_retried_only_while_in_the_startup_list() {
-    let failed = vec![
-      startup_config("first", "bar"),
-      startup_config("removed", "bar"),
-    ];
-    let current = vec![
-      startup_config("other", "bar"),
-      startup_config("first", "bar"),
-    ];
-
-    assert_eq!(
-      still_in_startup(failed, &current),
-      vec![startup_config("first", "bar")]
-    );
-  }
-
-  #[test]
-  fn a_failed_startup_widget_that_was_opened_since_is_not_retried() {
-    let mut failed = vec![
-      startup_config("first", "bar"),
-      startup_config("first", "other"),
-      startup_config("second", "bar"),
-    ];
-
-    forget_opened_preset(&mut failed, "first", "bar", "default");
-
-    assert_eq!(
-      failed,
-      vec![
-        startup_config("first", "other"),
-        startup_config("second", "bar")
-      ]
-    );
-  }
-
-  #[test]
-  fn opening_another_preset_of_a_failed_startup_widget_keeps_the_retry() {
-    let mut failed = vec![startup_config("first", "bar")];
-
-    forget_opened_preset(&mut failed, "first", "bar", "wide");
-
-    assert_eq!(failed, vec![startup_config("first", "bar")]);
-  }
-
-  #[test]
-  fn a_step_that_fails_after_the_window_is_built_closes_the_window() {
-    let mut closed = 0;
-
-    let result: anyhow::Result<()> =
-      or_close(Err(anyhow::anyhow!("no handle")), || closed += 1);
-
-    assert!(result.is_err());
-    assert_eq!(closed, 1);
-  }
-
-  #[test]
-  fn a_step_that_succeeds_leaves_the_window_open() {
-    let mut closed = 0;
-
-    let result = or_close(Ok(7), || closed += 1);
-
-    assert_eq!(result.unwrap(), 7);
-    assert_eq!(closed, 0);
   }
 }
