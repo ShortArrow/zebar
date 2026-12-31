@@ -133,20 +133,11 @@ pub async fn update_widget_pack(
 pub async fn delete_widget_pack(
   pack_id: String,
   widget_pack_manager: State<'_, Arc<WidgetPackManager>>,
-  widget_factory: State<'_, Arc<WidgetFactory>>,
 ) -> anyhow::Result<(), String> {
-  let deleted = widget_pack_manager.delete_widget_pack(&pack_id).await;
-
-  // A deletion can fail after the pack itself is gone.
-  if widget_pack_manager
-    .widget_pack_by_id(&pack_id)
+  widget_pack_manager
+    .delete_widget_pack(&pack_id)
     .await
-    .is_none()
-  {
-    widget_factory.forget_pack_data_dir(&pack_id).await;
-  }
-
-  deleted.map_err(|err| err.to_string())
+    .map_err(|err| err.to_string())
 }
 
 #[tauri::command]

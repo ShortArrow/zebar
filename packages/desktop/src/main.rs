@@ -233,6 +233,8 @@ async fn start_app(app: &mut tauri::App, cli: Cli) -> anyhow::Result<()> {
   let (manager, emit_rx) = ProviderManager::new(app.handle());
   app.manage(manager.clone());
 
+  widget_factory.name_data_dirs_after_packs();
+
   // Open widgets based on CLI command.
   open_widgets_by_cli_command(cli, widget_factory.clone()).await?;
 
