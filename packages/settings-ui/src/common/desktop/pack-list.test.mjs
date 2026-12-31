@@ -212,6 +212,25 @@ test('data that stayed is told with where it is, and with steps for as long as t
   });
 });
 
+test('the old folder is to get the name of the folder that was moved away, not the name of a folder that stays', () => {
+  for (const newDir of ['C:\\cache\\third.own-1', '/cache/third.own-1']) {
+    const notice = packDataStayedNotice({
+      oldId: 'first',
+      newId: 'third',
+      oldDir: 'C:\\cache\\first',
+      oldDirExists: true,
+      newDir,
+    });
+
+    assert.ok(
+      notice.description.includes(
+        `move the folder ${newDir} away and rename the first folder to third.own-1.`,
+      ),
+      notice.description,
+    );
+  }
+});
+
 test('a move that failed with no old folder is told without a place, steps or a claim that data was there', () => {
   const notice = packDataStayedNotice({
     oldId: 'first',

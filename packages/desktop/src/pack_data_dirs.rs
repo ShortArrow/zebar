@@ -1396,6 +1396,31 @@ mod tests {
     assert_eq!(open_and_read(&dirs, "first").as_deref(), Some("new pack"));
   }
 
+  /// The steps of the red notice, when the pack's name is that of a folder
+  /// with another pack's data.
+  #[test]
+  fn data_given_the_name_of_the_folder_moved_away_opens_beside_another_packs(
+  ) {
+    let dirs = scratch("notice-steps");
+    open_and_write(&dirs, "first", "own");
+    open_and_write(&dirs, "third", "other's");
+    rename_pack_in_use(&dirs, "third", "other");
+    open_and_write(&dirs, "locked", "locked");
+    hide_mark(&dirs, "locked");
+    let dirs = PackDataDirs::new(&dirs.cache_dir);
+    assert!(rename_pack(&dirs, "first", "third").is_err());
+    open_and_write(&dirs, "third", "fresh");
+    let newer = dirs.dir_to_open("third");
+    show_mark(&dirs, "locked");
+
+    fs::rename(&newer, dirs.cache_dir.join("moved away")).unwrap();
+    fs::rename(dirs.cache_dir.join("first"), &newer).unwrap();
+    let dirs = restarted(&dirs);
+
+    assert_eq!(open_and_read(&dirs, "third").as_deref(), Some("own"));
+    assert_eq!(open_and_read(&dirs, "other").as_deref(), Some("other's"));
+  }
+
   #[test]
   fn unmarked_folder_a_pack_got_is_opened_when_its_name_gets_free() {
     let dirs = scratch("own-unmarked");
