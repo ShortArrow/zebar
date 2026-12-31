@@ -1,6 +1,8 @@
 use std::{
   collections::HashMap,
-  fs, io,
+  fs,
+  future::Future,
+  io,
   path::{Path, PathBuf},
   sync::{
     atomic::{AtomicU32, Ordering},
@@ -721,24 +723,24 @@ impl WidgetFactory {
     &self,
     startup_configs: Vec<StartupConfig>,
   ) {
-    for startup_config in startup_configs {
-      if let Err(err) = self
-        .start_widget_by_id(
-          &startup_config.pack,
-          &startup_config.widget,
-          &WidgetOpenOptions::Preset(startup_config.preset.clone()),
-          false,
-        )
-        .await
-      {
-        tracing::error!("Failed to start widget on startup: {:?}", err);
+    let failed_configs =
+      start_each_keeping_failures(startup_configs, |config| async move {
         self
-          .failed_startup_configs
-          .lock()
+          .start_widget_by_id(
+            &config.pack,
+            &config.widget,
+            &WidgetOpenOptions::Preset(config.preset),
+            false,
+          )
           .await
-          .push(startup_config);
-      }
-    }
+      })
+      .await;
+
+    self
+      .failed_startup_configs
+      .lock()
+      .await
+      .extend(failed_configs);
   }
 
   fn initialization_script(
@@ -1320,6 +1322,28 @@ impl WidgetFactory {
   pub async fn state_by_id(&self, widget_id: &str) -> Option<WidgetState> {
     self.widget_states.lock().await.get(widget_id).cloned()
   }
+}
+
+/// Runs `start` for each startup preset in order and returns the presets
+/// whose start failed. A failure does not stop the ones after it.
+async fn start_each_keeping_failures<F, Fut>(
+  configs: Vec<StartupConfig>,
+  mut start: F,
+) -> Vec<StartupConfig>
+where
+  F: FnMut(StartupConfig) -> Fut,
+  Fut: Future<Output = anyhow::Result<()>>,
+{
+  let mut failed = Vec::new();
+
+  for config in configs {
+    if let Err(err) = start(config.clone()).await {
+      tracing::error!("Failed to start widget on startup: {:?}", err);
+      failed.push(config);
+    }
+  }
+
+  failed
 }
 
 #[cfg(test)]
@@ -1919,5 +1943,48 @@ mod tests {
     assert_eq!(moved, CacheMove::Moved);
     assert_eq!(read_cache(&cache_dir, "third").as_deref(), Some("kept"));
     assert!(!cache_dir.join("first").exists());
+  }
+
+  fn startup_config(pack: &str, widget: &str) -> StartupConfig {
+    StartupConfig {
+      pack: pack.to_string(),
+      widget: widget.to_string(),
+      preset: "default".to_string(),
+    }
+  }
+
+  #[tokio::test]
+  async fn startup_widgets_that_fail_to_open_are_kept_and_the_rest_open() {
+    let configs = vec![
+      startup_config("first", "bar"),
+      startup_config("second", "bar"),
+      startup_config("third", "bar"),
+    ];
+    let started = std::sync::Mutex::new(Vec::new());
+
+    let failed = start_each_keeping_failures(configs, |config| {
+      started.lock().unwrap().push(config.pack.clone());
+      async move {
+        if config.pack == "second" {
+          anyhow::bail!("no webview");
+        }
+        Ok(())
+      }
+    })
+    .await;
+
+    assert_eq!(*started.lock().unwrap(), vec!["first", "second", "third"]);
+    assert_eq!(failed, vec![startup_config("second", "bar")]);
+  }
+
+  #[tokio::test]
+  async fn startup_widgets_that_open_are_not_kept() {
+    let failed = start_each_keeping_failures(
+      vec![startup_config("first", "bar")],
+      |_| async { Ok(()) },
+    )
+    .await;
+
+    assert_eq!(failed, vec![]);
   }
 }
