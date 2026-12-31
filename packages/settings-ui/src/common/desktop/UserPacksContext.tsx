@@ -11,7 +11,13 @@ import { listen, type Event } from '@tauri-apps/api/event';
 import { createResource } from 'solid-js';
 import type { Widget, WidgetConfig, WidgetPack } from 'zebar';
 
-import { withoutWidget } from './pack-list';
+import { toaster } from '@glzr/components';
+import {
+  PACK_DATA_STAYED_EVENT,
+  packDataStayedNotice,
+  withoutWidget,
+  type PackDataStayed,
+} from './pack-list';
 
 export type CreateWidgetPackArgs = {
   name: string;
@@ -23,11 +29,11 @@ export type CreateWidgetPackArgs = {
 
 export type UpdateWidgetPackArgs = {
   name?: string;
+  version?: string;
   description?: string;
   tags?: string[];
   previewImages?: string[];
   repositoryUrl?: string;
-  widgets?: string[];
 };
 
 export type CreateWidgetArgs = {
@@ -101,6 +107,14 @@ export function UserPacksProvider(props: { children: JSX.Element }) {
       const newStates = { ...states };
       delete newStates[event.payload];
       return newStates;
+    });
+  });
+
+  // Tell of saved data that did not follow the rename of its pack.
+  listen(PACK_DATA_STAYED_EVENT, (event: Event<PackDataStayed>) => {
+    toaster.show({
+      ...packDataStayedNotice(event.payload),
+      variant: 'destructive',
     });
   });
 

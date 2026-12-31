@@ -1,6 +1,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use tauri::{State, Window};
+use tokio::task;
 
 #[cfg(target_os = "macos")]
 use crate::common::macos::WindowExtMacOs;
@@ -108,11 +109,24 @@ pub async fn update_widget_pack(
   pack_id: String,
   args: UpdateWidgetPackArgs,
   widget_pack_manager: State<'_, Arc<WidgetPackManager>>,
+  widget_factory: State<'_, Arc<WidgetFactory>>,
 ) -> anyhow::Result<WidgetPack, String> {
-  widget_pack_manager
+  let (pack, rename) = widget_pack_manager
     .update_widget_pack(&pack_id, args)
     .await
-    .map_err(|err| err.to_string())
+    .map_err(|err| err.to_string())?;
+
+  // The command answers before the widgets have followed the rename:
+  // closing them, moving their data and opening them takes seconds.
+  if let Some(rename) = rename {
+    let widget_factory = widget_factory.inner().clone();
+
+    task::spawn(async move {
+      widget_factory.follow_pack_rename(rename).await;
+    });
+  }
+
+  Ok(pack)
 }
 
 #[tauri::command]
