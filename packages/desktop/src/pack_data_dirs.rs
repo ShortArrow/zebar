@@ -1,5 +1,5 @@
 use std::{
-  collections::HashSet,
+  collections::{HashMap, HashSet},
   fs,
   io::{self, Write},
   path::{Path, PathBuf},
@@ -7,6 +7,7 @@ use std::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex, MutexGuard, PoisonError,
   },
+  time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
@@ -25,11 +26,14 @@ const MARK_FILE: &str = "zebar-pack.json";
 /// another pack, or whose mark cannot be read, is never opened, marked or
 /// moved for a pack, whether or not the other pack is loaded.
 ///
-/// While a mark cannot be read now (it is in use, say), a folder that is
-/// opened without a mark stays without one: the unread mark may name the
-/// pack that opens it, and the folder it is in is then the pack's as soon
-/// as it can be read. The data of a renamed pack is not moved either
-/// while that lasts. A mark that is broken stops neither.
+/// A mark that cannot be read now (it is in use, say) counts as it was
+/// when it was last read or written since the start: only Zebar writes
+/// marks. While there is a mark that could not be read since the start, a
+/// folder that is opened without a mark stays without one: the unread
+/// mark may name the pack that opens it, and the folder it is in is then
+/// the pack's as soon as it can be read. The data of a renamed pack is
+/// not moved either while that lasts. A mark that is broken stops
+/// neither.
 ///
 /// A mark counts only while the folder has the name it had when it was
 /// marked, or is one of `<id>.own-1`, ... of the ID in the mark. A folder
@@ -50,6 +54,10 @@ pub struct PackDataDirs {
   /// `changing` was last taken. What was looked up since then may be
   /// wrong, even if the mark can be read again.
   met_unread: AtomicBool,
+
+  /// The marks as they were last read or written, by `folded` folder
+  /// name.
+  known_marks: Mutex<HashMap<String, Mark>>,
 
   /// Cloned into every `OpeningDir`, so that no folder is renamed between
   /// its lookup and the moment the browser holds it.
@@ -88,7 +96,7 @@ pub enum CacheMove {
 }
 
 /// What is written in `MARK_FILE`.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Mark {
   /// The pack the folder belongs to.
@@ -104,6 +112,14 @@ impl Mark {
     is_one_name(dir_name, &self.dir_name)
       || is_own_name(dir_name, &self.pack_id)
   }
+
+  /// Whom a folder of this name with the mark belongs to.
+  fn owner_in(&self, dir_name: &str) -> Owner {
+    match self.counts_in(dir_name) {
+      true => Owner::Pack(self.pack_id.clone()),
+      false => Owner::Nobody,
+    }
+  }
 }
 
 /// Whom a folder belongs to.
@@ -117,16 +133,22 @@ enum Owner {
   /// The mark is not one Zebar wrote, or the name is a file's.
   Broken,
 
-  /// The mark cannot be read now.
+  /// The mark could not be read since the start.
   Unread,
 }
 
-/// Whether both names are one folder: on Windows and macOS, names that
-/// differ only in case are.
-fn is_one_name(a: &str, b: &str) -> bool {
-  let ignores_case = cfg!(any(target_os = "windows", target_os = "macos"));
+/// The same for all names that are one folder: on Windows and macOS, names
+/// that differ only in case are.
+fn folded(name: &str) -> String {
+  match cfg!(any(target_os = "windows", target_os = "macos")) {
+    true => name.to_lowercase(),
+    false => name.to_string(),
+  }
+}
 
-  a == b || (ignores_case && a.to_lowercase() == b.to_lowercase())
+/// Whether both names are one folder.
+fn is_one_name(a: &str, b: &str) -> bool {
+  folded(a) == folded(b)
 }
 
 fn own_name(pack_id: &str, n: u32) -> String {
@@ -155,6 +177,7 @@ impl PackDataDirs {
       cache_dir: cache_dir.to_path_buf(),
       changing: Mutex::new(()),
       met_unread: AtomicBool::new(false),
+      known_marks: Mutex::default(),
       opening: Arc::new(()),
     }
   }
@@ -199,8 +222,26 @@ impl PackDataDirs {
     self.cache_dir.join(self.dir_name_to_open(pack_id))
   }
 
+  /// Returns the folder to tell the user of when the pack's data could not
+  /// follow a rename: the one the pack opens. If that one is not marked
+  /// for the pack and the folder named after the pack has an unread mark,
+  /// it is the latter, where the pack's data most likely is.
+  pub fn dir_to_tell_of(&self, pack_id: &str) -> PathBuf {
+    let _changing = self.lock();
+    let dir_name = self.dir_name_to_open(pack_id);
+
+    let is_marked = matches!(self.owner(&dir_name), Owner::Pack(_));
+    let is_unread = self.owner(pack_id) == Owner::Unread;
+
+    self.cache_dir.join(match !is_marked && is_unread {
+      true => pack_id,
+      false => &dir_name,
+    })
+  }
+
   /// Returns the name of the folder that holds the pack's data, if any.
-  /// It is an error while a mark cannot be read, which may name the pack.
+  /// It is an error while there is an unread mark, which may name the
+  /// pack.
   pub fn dir_name(&self, pack_id: &str) -> io::Result<Option<String>> {
     let _changing = self.lock();
     let dir_name = self.dir_name_to_open(pack_id);
@@ -246,6 +287,10 @@ impl PackDataDirs {
   /// Nothing is moved if the ID of another pack differs only in case from
   /// `old_id` or `new_id`: where such IDs name one folder, that folder is
   /// the other pack's too.
+  ///
+  /// Folders the pack leaves under `old_id`, which it got while the mark
+  /// of its data was unread, are then set aside too, so that a new pack
+  /// with that ID does not open them.
   pub fn move_to_new_id(
     &self,
     from: Option<&str>,
@@ -259,6 +304,28 @@ impl PackDataDirs {
       return Ok(CacheMove::SharedWithAnotherPack);
     }
 
+    let moved = self.move_unshared(from, new_id)?;
+
+    if is_one_name(old_id, new_id) {
+      return Ok(moved);
+    }
+
+    if let Err(err) = self.set_leftovers_aside(from, old_id) {
+      warn!(
+        "Could not set aside what pack {} leaves under its old ID: {}",
+        new_id, err
+      );
+    }
+
+    Ok(moved)
+  }
+
+  /// `move_to_new_id` for data that no other pack shares.
+  fn move_unshared(
+    &self,
+    from: Option<&str>,
+    new_id: &str,
+  ) -> io::Result<CacheMove> {
     self.set_leftovers_aside(from, new_id)?;
     self.check_marks()?;
 
@@ -315,6 +382,25 @@ impl PackDataDirs {
     match self.dir_name_to_open(pack_id) == from {
       true => Ok(outcome),
       false => Err(io::Error::other("its mark does not lead to it")),
+    }
+  }
+
+  /// Waits until every mark can be read, for up to `attempts` times
+  /// `pause`. A mark that was read once counts from then on.
+  ///
+  /// To be called before any widget opens.
+  pub fn wait_for_marks(&self, attempts: u32, pause: Duration) {
+    for _ in 0..attempts {
+      let is_unread = {
+        let _changing = self.lock();
+        self.has_unread_mark()
+      };
+
+      if !is_unread {
+        return;
+      }
+
+      std::thread::sleep(pause);
     }
   }
 
@@ -435,8 +521,13 @@ impl PackDataDirs {
       })
   }
 
-  /// Returns the names of all folders, sorted.
+  /// Returns the names of all folders, sorted, and forgets the marks of
+  /// folders that are gone.
   fn dir_names(&self) -> Vec<String> {
+    self
+      .known_marks()
+      .retain(|name, _| self.cache_dir.join(name).is_dir());
+
     let entries = fs::read_dir(&self.cache_dir);
 
     if entries.is_err() {
@@ -485,11 +576,16 @@ impl PackDataDirs {
     }
 
     let mark = match fs::read(dir.join(MARK_FILE)) {
-      Ok(mark) => mark,
+      Ok(mark) => serde_json::from_slice::<Mark>(&mark),
       Err(err) if err.kind() == io::ErrorKind::NotFound => {
+        self.set_known_mark(dir_name, None);
         return Owner::Nobody;
       }
       Err(err) => {
+        if let Some(mark) = self.known_marks().get(&folded(dir_name)) {
+          return mark.owner_in(new_name);
+        }
+
         error!(
           "Could not read which pack the browser data folder {} belongs \
            to, so no pack opens it for now: {}",
@@ -500,9 +596,10 @@ impl PackDataDirs {
       }
     };
 
-    match serde_json::from_slice::<Mark>(&mark) {
-      Ok(mark) if mark.counts_in(new_name) => Owner::Pack(mark.pack_id),
-      Ok(_) => Owner::Nobody,
+    self.set_known_mark(dir_name, mark.as_ref().ok().cloned());
+
+    match mark {
+      Ok(mark) => mark.owner_in(new_name),
       Err(err) => {
         error!(
           "The browser data folder {} does not say which pack it belongs \
@@ -514,8 +611,24 @@ impl PackDataDirs {
     }
   }
 
-  /// Whether a mark, or the list of folders, cannot be read now or could
-  /// not be read since `changing` was taken.
+  fn known_marks(&self) -> MutexGuard<'_, HashMap<String, Mark>> {
+    self
+      .known_marks
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+  }
+
+  fn set_known_mark(&self, dir_name: &str, mark: Option<Mark>) {
+    let mut known_marks = self.known_marks();
+
+    match mark {
+      Some(mark) => known_marks.insert(folded(dir_name), mark),
+      None => known_marks.remove(&folded(dir_name)),
+    };
+  }
+
+  /// Whether there is an unread mark, or was one since `changing` was
+  /// taken, or the list of folders could not be read.
   fn has_unread_mark(&self) -> bool {
     self.marked_dirs();
     self.met_unread.load(Ordering::Relaxed)
@@ -544,17 +657,19 @@ impl PackDataDirs {
     let path = self.cache_dir.join(dir_name).join(MARK_FILE);
     let new_path = path.with_extension("json.new");
 
-    let mark = serde_json::to_vec(&Mark {
+    let mark = Mark {
       pack_id: pack_id.to_string(),
       dir_name: dir_name.to_string(),
-    })?;
+    };
 
     let mut file = fs::File::create(&new_path)?;
-    file.write_all(&mark)?;
+    file.write_all(&serde_json::to_vec(&mark)?)?;
     file.sync_all()?;
     drop(file);
 
-    fs::rename(new_path, path)
+    fs::rename(new_path, path)?;
+    self.set_known_mark(dir_name, Some(mark));
+    Ok(())
   }
 
   /// Writes the mark of a folder that was renamed to a name its old mark
@@ -577,29 +692,32 @@ impl PackDataDirs {
     fs::rename(
       self.cache_dir.join(dir_name),
       self.cache_dir.join(new_name),
-    )
+    )?;
+
+    let mark = self.known_marks().remove(&folded(dir_name));
+    self.set_known_mark(new_name, mark);
+    Ok(())
   }
 
-  /// Sets aside every folder but `from` that the pack `new_id` would open
-  /// although it is not the renamed pack's. A folder that is in use is
-  /// marked as set aside, so that `name_after_packs` renames it later.
+  /// Sets aside every folder but `from` that a pack `id` would open. No
+  /// pack has that ID any more, or it has only just got it. A folder that
+  /// is in use is marked as set aside, so that `name_after_packs`
+  /// renames it later.
   fn set_leftovers_aside(
     &self,
     from: Option<&str>,
-    new_id: &str,
+    id: &str,
   ) -> io::Result<()> {
     for name in self.dir_names() {
       let is_leftover = match self.owner(&name) {
-        Owner::Pack(id) => is_one_name(&id, new_id),
-        Owner::Nobody => {
-          is_one_name(&name, new_id) || is_own_name(&name, new_id)
-        }
+        Owner::Pack(owner) => is_one_name(&owner, id),
+        Owner::Nobody => is_one_name(&name, id) || is_own_name(&name, id),
         Owner::Broken | Owner::Unread => false,
       };
 
       if is_leftover && !from.is_some_and(|from| is_one_name(from, &name))
       {
-        let aside = self.unused_set_aside_name(new_id);
+        let aside = self.unused_set_aside_name(id);
 
         self
           .rename(&name, &aside)
@@ -626,11 +744,16 @@ impl PackDataDirs {
   }
 
   /// Returns the first of `<pack_id>.set-aside-1`, `-2`, ... that is not
-  /// there.
+  /// there and that no folder is marked to get later.
   fn unused_set_aside_name(&self, pack_id: &str) -> String {
+    let marked_dirs = self.marked_dirs();
+
     (1u32..)
       .map(|n| format!("{pack_id}.set-aside-{n}"))
-      .find(|name| !self.exists(name))
+      .find(|name| {
+        !self.exists(name)
+          && !marked_dirs.iter().any(|(_, id)| is_one_name(id, name))
+      })
       .expect("an unused folder name")
   }
 
@@ -1011,6 +1134,7 @@ mod tests {
     rename_pack_in_use(&dirs, "first", "third");
 
     hide_mark(&dirs, "first");
+    let dirs = restarted(&dirs);
     open_and_write(&dirs, "third", "fresh");
     show_mark(&dirs, "first");
 
@@ -1031,12 +1155,253 @@ mod tests {
   }
 
   #[test]
+  fn mark_that_was_read_before_counts_while_it_cannot_be_read() {
+    let dirs = scratch("read-before");
+    open_and_write(&dirs, "first", "own");
+    rename_pack_in_use(&dirs, "first", "third");
+    hide_mark(&dirs, "first");
+
+    assert_eq!(open_and_read(&dirs, "third").as_deref(), Some("own"));
+    assert_eq!(open_and_read(&dirs, "first"), None);
+  }
+
+  #[test]
+  fn pack_is_renamed_while_a_mark_that_was_read_before_cannot_be_read() {
+    let dirs = scratch("rename-beside-read-before");
+    open_and_write(&dirs, "first", "own");
+    open_and_write(&dirs, "second", "other");
+    hide_mark(&dirs, "second");
+
+    let moved = rename_pack(&dirs, "first", "third").unwrap();
+
+    assert_eq!(moved, CacheMove::Moved);
+    assert_eq!(open_and_read(&dirs, "third").as_deref(), Some("own"));
+  }
+
+  #[test]
+  fn folder_whose_mark_was_read_before_is_the_packs_after_its_rename() {
+    let dirs = scratch("rename-read-before");
+    open_and_write(&dirs, "first", "own");
+    hide_mark(&dirs, "first");
+
+    let moved = rename_pack(&dirs, "first", "third").unwrap();
+
+    assert_eq!(moved, CacheMove::Moved);
+    assert_eq!(open_and_read(&dirs, "third").as_deref(), Some("own"));
+  }
+
+  #[test]
+  fn mark_that_was_read_before_does_not_outlive_its_folder() {
+    let dirs = scratch("read-before-gone");
+    open_and_write(&dirs, "first", "own");
+    rename_pack_in_use(&dirs, "first", "third");
+    fs::remove_dir_all(dirs.cache_dir.join("first")).unwrap();
+    assert_eq!(open_and_read(&dirs, "third"), None);
+    write_unmarked(&dirs, "first", "unknown");
+    fs::create_dir(mark_path(&dirs, "first")).unwrap();
+
+    assert_eq!(dirs.owner("first"), Owner::Unread);
+  }
+
+  #[test]
+  fn mark_that_was_read_before_does_not_outlive_its_removal_or_damage() {
+    let dirs = scratch("read-before-changed");
+    open_and_write(&dirs, "first", "own");
+    open_and_write(&dirs, "second", "other");
+    fs::remove_file(mark_path(&dirs, "first")).unwrap();
+    fs::write(mark_path(&dirs, "second"), "").unwrap();
+    assert_eq!(dirs.owner("first"), Owner::Nobody);
+    assert_eq!(dirs.owner("second"), Owner::Broken);
+
+    fs::create_dir(mark_path(&dirs, "first")).unwrap();
+    hide_mark(&dirs, "second");
+
+    assert_eq!(dirs.owner("first"), Owner::Unread);
+    assert_eq!(dirs.owner("second"), Owner::Unread);
+  }
+
+  #[test]
+  fn folder_with_the_packs_name_and_an_unread_mark_is_told_of() {
+    let dirs = scratch("told-unread");
+    open_and_write(&dirs, "first", "own");
+    hide_mark(&dirs, "first");
+    let dirs = restarted(&dirs);
+    open_and_write(&dirs, "first", "fresh");
+
+    assert_eq!(dirs.dir_to_tell_of("first"), dirs.cache_dir.join("first"));
+  }
+
+  #[test]
+  fn folder_the_pack_opens_is_told_of_when_its_mark_can_be_read() {
+    let dirs = scratch("told-read");
+    open_and_write(&dirs, "first", "own");
+    rename_pack_in_use(&dirs, "first", "third");
+    open_and_write(&dirs, "first", "new pack");
+
+    assert_eq!(dirs.dir_to_tell_of("third"), dirs.cache_dir.join("first"));
+    assert_eq!(
+      dirs.dir_to_tell_of("first"),
+      dirs.cache_dir.join("first.own-1")
+    );
+  }
+
+  #[test]
+  fn new_pack_does_not_open_what_a_renamed_pack_saved_beside_its_data() {
+    let dirs = scratch("beside-its-data");
+    open_and_write(&dirs, "first", "own");
+    hide_mark(&dirs, "first");
+    let dirs = restarted(&dirs);
+    open_and_write(&dirs, "first", "fresh");
+    show_mark(&dirs, "first");
+
+    rename_pack(&dirs, "first", "third").unwrap();
+
+    assert_eq!(open_and_read(&dirs, "third").as_deref(), Some("own"));
+    assert_eq!(open_and_read(&dirs, "first"), None);
+  }
+
+  #[test]
+  fn folder_marked_for_the_pack_is_told_of_beside_an_unread_one() {
+    let dirs = scratch("told-marked");
+    open_and_write(&dirs, "first", "own");
+    rename_pack_in_use(&dirs, "first", "third");
+    open_and_write(&dirs, "first", "new pack");
+    hide_mark(&dirs, "first");
+    let dirs = restarted(&dirs);
+
+    assert_eq!(
+      dirs.dir_to_tell_of("first"),
+      dirs.cache_dir.join("first.own-1")
+    );
+  }
+
+  #[test]
+  fn extra_folder_that_cannot_be_set_aside_does_not_stop_the_move() {
+    let dirs = scratch("extra-stuck");
+    open_and_write(&dirs, "first", "own");
+    write_unmarked(&dirs, "first.own-1", "fresh");
+    block_marking(&dirs, "first.own-1");
+    let from = dirs.dir_name("first").unwrap();
+    let _in_use = dirs.opening.clone();
+
+    let moved = dirs.move_to_new_id(
+      from.as_deref(),
+      "first",
+      "third",
+      &["third".to_string()],
+    );
+
+    assert_eq!(moved.unwrap(), CacheMove::NameInUse);
+  }
+
+  #[test]
+  fn mark_that_can_be_read_soon_after_the_start_is_waited_for() {
+    let dirs = scratch("waited-for");
+    open_and_write(&dirs, "first", "own");
+    hide_mark(&dirs, "first");
+    let released = PackDataDirs::new(&dirs.cache_dir);
+    let release = std::thread::spawn(move || {
+      std::thread::sleep(Duration::from_millis(200));
+      show_mark(&released, "first");
+    });
+
+    let dirs = PackDataDirs::new(&dirs.cache_dir);
+    dirs.wait_for_marks(200, Duration::from_millis(20));
+    release.join().unwrap();
+
+    assert_eq!(
+      dirs.known_marks().get("first").map(|m| m.pack_id.clone()),
+      Some("first".to_string())
+    );
+  }
+
+  #[test]
+  fn mark_that_stays_unreadable_is_not_waited_for_without_end() {
+    let dirs = scratch("waited-in-vain");
+    open_and_write(&dirs, "first", "own");
+    hide_mark(&dirs, "first");
+    let dirs = PackDataDirs::new(&dirs.cache_dir);
+    let start = std::time::Instant::now();
+
+    dirs.wait_for_marks(3, Duration::from_millis(50));
+
+    let waited = start.elapsed();
+    assert!(waited >= Duration::from_millis(100), "{waited:?}");
+    assert!(waited < Duration::from_secs(5), "{waited:?}");
+  }
+
+  #[test]
+  fn marks_that_can_be_read_are_not_waited_for() {
+    let dirs = scratch("not-waited");
+    open_and_write(&dirs, "first", "own");
+    let start = std::time::Instant::now();
+
+    dirs.wait_for_marks(1, Duration::from_secs(5));
+
+    let waited = start.elapsed();
+    assert!(waited < Duration::from_secs(2), "{waited:?}");
+  }
+
+  #[test]
+  fn name_of_a_folder_to_be_set_aside_later_is_not_used_again() {
+    let dirs = scratch("aside-twice");
+    open_and_write(&dirs, "first", "deleted pack");
+    let in_use = dirs.opening.clone();
+    dirs.set_leftovers_aside(None, "first").unwrap();
+    drop(in_use);
+    write_unmarked(&dirs, "first.own-1", "extra");
+
+    dirs.set_leftovers_aside(None, "first").unwrap();
+    let dirs = restarted(&dirs);
+
+    assert_eq!(
+      dirs.dir_names(),
+      vec!["first.set-aside-1", "first.set-aside-2"]
+    );
+  }
+
+  #[cfg(any(target_os = "windows", target_os = "macos"))]
+  #[test]
+  fn data_beside_a_freed_name_follows_a_rename_that_changes_only_case() {
+    let dirs = scratch("case-only");
+    open_and_write(&dirs, "Clock", "renamed pack");
+    rename_pack_in_use(&dirs, "Clock", "other");
+    open_and_write(&dirs, "Clock", "own");
+    rename_pack(&dirs, "other", "fourth").unwrap();
+
+    rename_pack(&dirs, "Clock", "clock").unwrap();
+
+    assert_eq!(open_and_read(&dirs, "clock").as_deref(), Some("own"));
+  }
+
+  /// The way back that the pull request and the card tell.
+  #[test]
+  fn data_beside_a_broken_mark_opens_after_the_steps_by_hand() {
+    let dirs = scratch("broken-by-hand");
+    let dir = |name: &str| dirs.cache_dir.join(name);
+    open_and_write(&dirs, "first", "own");
+    rename_pack_in_use(&dirs, "first", "third");
+    open_and_write(&dirs, "first", "new pack");
+    fs::write(mark_path(&dirs, "first"), "").unwrap();
+    open_and_write(&dirs, "third", "fresh");
+
+    fs::rename(dir("third"), dir("moved away")).unwrap();
+    fs::remove_file(mark_path(&dirs, "first")).unwrap();
+    fs::rename(dir("first"), dir("third")).unwrap();
+    let dirs = restarted(&dirs);
+
+    assert_eq!(open_and_read(&dirs, "third").as_deref(), Some("own"));
+    assert_eq!(open_and_read(&dirs, "first").as_deref(), Some("new pack"));
+  }
+
+  #[test]
   fn unmarked_folder_a_pack_got_is_opened_when_its_name_gets_free() {
     let dirs = scratch("own-unmarked");
     open_and_write(&dirs, "first", "own");
     open_and_write(&dirs, "other", "other");
     rename_pack_in_use(&dirs, "first", "third");
     hide_mark(&dirs, "other");
+    let dirs = PackDataDirs::new(&dirs.cache_dir);
     open_and_write(&dirs, "first", "new pack");
     show_mark(&dirs, "other");
 
@@ -1051,6 +1416,7 @@ mod tests {
     let dirs = scratch("rename-unread");
     open_and_write(&dirs, "first", "own");
     hide_mark(&dirs, "first");
+    let dirs = restarted(&dirs);
 
     assert!(dirs.dir_name("first").is_err());
     assert!(dirs
@@ -1074,6 +1440,7 @@ mod tests {
     let dirs = scratch("read-too-late");
     open_and_write(&dirs, "first", "own");
     hide_mark(&dirs, "first");
+    let dirs = restarted(&dirs);
 
     let changing = dirs.lock();
     dirs.dir_name_to_open("third");
@@ -1095,7 +1462,7 @@ mod tests {
     };
     let lookup = body("pub fn dir_name(");
     let hand_over = body("pub fn hand_over(");
-    let move_to = body("pub fn move_to_new_id(");
+    let move_to = body("fn move_unshared(");
 
     for (body, read) in [
       (lookup, "self.dir_name_to_open("),

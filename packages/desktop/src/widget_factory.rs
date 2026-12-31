@@ -211,6 +211,13 @@ const CACHE_MOVE_ATTEMPTS: u32 = 100;
 /// How long to wait between two such tries.
 const CACHE_MOVE_PAUSE: Duration = Duration::from_millis(100);
 
+/// How often to look at the start whether the marks of all browser data
+/// folders can be read. No widget opens before that, so this ends soon.
+const MARK_READ_ATTEMPTS: u32 = 10;
+
+/// How long to wait between two such looks.
+const MARK_READ_PAUSE: Duration = Duration::from_millis(500);
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WidgetOpenOptions {
@@ -1040,7 +1047,7 @@ impl WidgetFactory {
 
     // Handed over before the widgets close, so that the data is the
     // renamed pack's even if the app quits before it is moved.
-    let old_dir = self.pack_data_dirs.dir_to_open(old_id);
+    let old_dir = self.pack_data_dirs.dir_to_tell_of(old_id);
     let from = self.pack_data_dirs.dir_name(old_id).ok();
 
     if let Some(from) = &from {
@@ -1104,7 +1111,7 @@ impl WidgetFactory {
   /// Moves the browser data in the folder `from` of the pack `old_id` to
   /// `new_id`, waiting for the browser to let go of it, logs what became
   /// of it, and tells `data_stayed_tx` of data that stayed in `old_dir`,
-  /// which is the folder the pack opened, or would have, before.
+  /// which is what `dir_to_tell_of` gave for `old_id` before.
   async fn move_pack_cache_and_tell(
     &self,
     from: Option<Option<String>>,
@@ -1265,9 +1272,13 @@ impl WidgetFactory {
   }
 
   /// Names the browser data folders after their packs, as
-  /// `PackDataDirs::name_after_packs` does. To be called in the only
+  /// `PackDataDirs::name_after_packs` does, once their marks can be read
+  /// or have been waited for long enough. To be called in the only
   /// running instance, before it opens a widget.
   pub fn name_data_dirs_after_packs(&self) {
+    self
+      .pack_data_dirs
+      .wait_for_marks(MARK_READ_ATTEMPTS, MARK_READ_PAUSE);
     self.pack_data_dirs.name_after_packs();
   }
 
@@ -1926,7 +1937,7 @@ mod tests {
   #[test]
   fn folder_to_tell_of_is_looked_up_before_the_data_is_handed_over() {
     let follow = body_of("follow_pack_rename");
-    let lookup = follow.find("self.pack_data_dirs.dir_to_open(old_id)");
+    let lookup = follow.find("self.pack_data_dirs.dir_to_tell_of(old_id)");
 
     assert!(lookup.is_some());
     assert!(lookup < follow.find("self.pack_data_dirs.hand_over("));
@@ -1947,6 +1958,15 @@ mod tests {
     let opening = main.find("  open_widgets_by_cli_command(cli,");
 
     assert!(single.is_some() && single < naming && naming < opening);
+  }
+
+  #[test]
+  fn marks_are_waited_for_before_the_folders_get_their_names() {
+    let start = body_of("name_data_dirs_after_packs");
+    let waiting = start.find(".wait_for_marks(");
+
+    assert!(waiting.is_some());
+    assert!(waiting < start.find(".name_after_packs()"));
   }
 
   #[test]
