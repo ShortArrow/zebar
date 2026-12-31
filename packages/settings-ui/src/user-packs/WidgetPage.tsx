@@ -19,6 +19,8 @@ import {
 
 import { WidgetConfigForm } from './WidgetConfigForm';
 import { AppBreadcrumbs, useUserPacks } from '~/common';
+import { reportingFailure } from '~/common/desktop/pack-list';
+import { showFailure } from './show-failure';
 
 export function WidgetPage() {
   const params = useParams();
@@ -115,10 +117,13 @@ export function WidgetPage() {
                 disabled={selectedPack().type === 'marketplace'}
                 onChange={form => {
                   if (form.isDirty() && !form.hasError()) {
-                    updateWidgetConfig(
-                      selectedPack().id,
-                      form.value.name,
-                      form.value,
+                    const packId = selectedPack().id;
+                    const config = form.value;
+
+                    reportingFailure(
+                      () =>
+                        updateWidgetConfig(packId, config.name, config),
+                      showFailure('The widget was not saved.'),
                     );
                   }
                 }}

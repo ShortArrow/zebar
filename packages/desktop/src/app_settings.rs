@@ -10,7 +10,7 @@ use tauri::{path::BaseDirectory, AppHandle, Manager};
 use tokio::sync::{broadcast, Mutex};
 
 use crate::{
-  common::{copy_dir_all, read_and_parse_json, visit_deep, PathExt},
+  common::{instantiate_template, read_and_parse_json, PathExt},
   config_migration::apply_config_migrations,
   marketplace_installer::STARTER_PACK_ID,
 };
@@ -26,6 +26,49 @@ pub struct AppSettingsValue {
 
   /// Widget configs to be launched on startup.
   pub startup_configs: Vec<StartupConfig>,
+}
+
+impl AppSettingsValue {
+  /// Returns these settings with the startup configs of the pack
+  /// `old_id` naming `new_id`, or `None` if that changes
+  /// nothing.
+  ///
+  /// A startup config that becomes equal to an earlier one is dropped.
+  pub fn with_pack_renamed(
+    &self,
+    old_id: &str,
+    new_id: &str,
+  ) -> Option<AppSettingsValue> {
+    let names_old_id = self
+      .startup_configs
+      .iter()
+      .any(|config| config.pack == old_id);
+
+    if old_id == new_id || !names_old_id {
+      return None;
+    }
+
+    let mut startup_configs: Vec<StartupConfig> = Vec::new();
+
+    for config in &self.startup_configs {
+      let config = match config.pack == old_id {
+        true => StartupConfig {
+          pack: new_id.to_string(),
+          ..config.clone()
+        },
+        false => config.clone(),
+      };
+
+      if !startup_configs.contains(&config) {
+        startup_configs.push(config);
+      }
+    }
+
+    Some(AppSettingsValue {
+      startup_configs,
+      ..self.clone()
+    })
+  }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -164,7 +207,7 @@ impl AppSettings {
   }
 
   /// Writes to the app settings file.
-  async fn write_settings(
+  pub async fn write_settings(
     &self,
     new_settings: AppSettingsValue,
   ) -> anyhow::Result<()> {
@@ -299,8 +342,19 @@ impl AppSettings {
     dest_dir: &Path,
     context: &tera::Context,
   ) -> anyhow::Result<()> {
-    // Resolve the full path to template directory.
-    let template_dir = self
+    instantiate_template(
+      &self.template_dir(template_path)?,
+      dest_dir,
+      context,
+    )
+  }
+
+  /// Returns the full path to a directory of the bundled templates.
+  pub fn template_dir(
+    &self,
+    template_path: &Path,
+  ) -> anyhow::Result<PathBuf> {
+    self
       .app_handle
       .path()
       .resolve(
@@ -312,38 +366,7 @@ impl AppSettings {
           "Unable to resolve {} template resource.",
           template_path.display()
         )
-      })?;
-
-    tracing::info!(
-      "Copying template from {} to {}",
-      template_dir.display(),
-      dest_dir.display()
-    );
-
-    // Copy all template files.
-    copy_dir_all(&template_dir, dest_dir, false)?;
-
-    // Run Tera template engine on all files with a `.tera` extension.
-    visit_deep(dest_dir, &mut |entry| {
-      if let Some(file_name) = entry.file_name().to_str() {
-        if file_name.ends_with(".tera") {
-          let path = entry.path();
-
-          if let Ok(contents) = fs::read_to_string(&path) {
-            // Render the template using Tera.
-            if let Ok(result) =
-              tera::Tera::one_off(&contents, context, true)
-            {
-              let _ = fs::write(&path, result);
-            }
-
-            // Remove `.tera` extension from processed files.
-            let file_name = file_name.replace(".tera", "");
-            let _ = fs::rename(&path, path.with_file_name(file_name));
-          }
-        }
-      }
-    })
+      })
   }
 
   /// Returns the path to the extracted marketplace pack directory.
@@ -383,5 +406,67 @@ fn is_app_installed(app_name: &str) -> bool {
       .output()
       .map(|output| output.status.success())
       .unwrap_or(false)
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn startup(pack: &str, widget: &str, preset: &str) -> StartupConfig {
+    StartupConfig {
+      pack: pack.into(),
+      widget: widget.into(),
+      preset: preset.into(),
+    }
+  }
+
+  fn settings(startup_configs: Vec<StartupConfig>) -> AppSettingsValue {
+    AppSettingsValue {
+      schema: None,
+      startup_configs,
+    }
+  }
+
+  #[test]
+  fn startup_configs_of_a_renamed_pack_name_its_new_name() {
+    let before = settings(vec![
+      startup("first", "bar", "default"),
+      startup("second", "bar", "default"),
+      startup("first", "clock", "wide"),
+    ]);
+
+    let after = before.with_pack_renamed("first", "third").unwrap();
+
+    assert_eq!(
+      after.startup_configs,
+      vec![
+        startup("third", "bar", "default"),
+        startup("second", "bar", "default"),
+        startup("third", "clock", "wide"),
+      ]
+    );
+  }
+
+  #[test]
+  fn rename_of_a_pack_without_startup_configs_changes_nothing() {
+    let before = settings(vec![startup("second", "bar", "default")]);
+
+    assert!(before.with_pack_renamed("first", "third").is_none());
+  }
+
+  #[test]
+  fn rename_onto_a_name_left_in_the_startup_configs_keeps_one_entry() {
+    let before = settings(vec![
+      startup("third", "bar", "default"),
+      startup("first", "bar", "default"),
+    ]);
+
+    let after = before.with_pack_renamed("first", "third").unwrap();
+
+    assert_eq!(
+      after.startup_configs,
+      vec![startup("third", "bar", "default")]
+    );
   }
 }

@@ -13,26 +13,46 @@ import {
   AlertDialogTrigger,
   AlertDialog,
 } from '@glzr/components';
-import { useNavigate, useParams } from '@solidjs/router';
+import { useLocation, useNavigate, useParams } from '@solidjs/router';
 import { IconPlus, IconTrash } from '@tabler/icons-solidjs';
 import { createMemo, Show } from 'solid-js';
 
-import { AppBreadcrumbs, useUserPacks } from '~/common';
+import { AppBreadcrumbs, CreateWidgetArgs, useUserPacks } from '~/common';
+import {
+  packFieldsToSave,
+  reportingFailure,
+  saveAndFollowRename,
+} from '~/common/desktop/pack-list';
+import { showFailure } from './show-failure';
 import { CreateWidgetDialog, DeleteWidgetDialog } from './dialogs';
 import { WidgetPackForm } from './WidgetPackForm';
 
 export function WidgetPackPage() {
   const params = useParams();
   const navigate = useNavigate();
+  const location = useLocation();
   const userPacks = useUserPacks();
 
   const selectedPack = createMemo(() =>
     userPacks.allPacks()?.find(pack => pack.id === params.packId),
   );
 
+  const otherPackIds = createMemo(() =>
+    (userPacks.allPacks() ?? [])
+      .map(pack => pack.id)
+      .filter(id => id !== params.packId),
+  );
+
   const isMarketplacePack = createMemo(
     () => selectedPack()?.type === 'marketplace',
   );
+
+  async function onCreateWidget(args: CreateWidgetArgs) {
+    await reportingFailure(
+      () => userPacks.createWidget(args),
+      showFailure('The widget was not created.'),
+    );
+  }
 
   return (
     <div class="container mx-auto pt-3.5 pb-32">
@@ -50,11 +70,18 @@ export function WidgetPackPage() {
 
         <WidgetPackForm
           pack={selectedPack()}
+          takenNames={otherPackIds()}
           onChange={form => {
             if (form.isDirty() && !form.hasError()) {
-              userPacks.updatePack(selectedPack().id, {
-                ...selectedPack(),
-                ...form.value,
+              const shownPackId = selectedPack().id;
+              const args = packFieldsToSave(form.value);
+
+              saveAndFollowRename({
+                shownPackId,
+                save: () => userPacks.updatePack(shownPackId, args),
+                reportFailure: showFailure('The pack was not saved.'),
+                currentPath: () => location.pathname,
+                navigate,
               });
             }
           }}
@@ -75,7 +102,7 @@ export function WidgetPackPage() {
                 </DialogTrigger>
                 <CreateWidgetDialog
                   packId={selectedPack().id}
-                  onSubmit={userPacks.createWidget}
+                  onSubmit={onCreateWidget}
                 />
               </Dialog>
             </div>
@@ -115,12 +142,18 @@ export function WidgetPackPage() {
                         </AlertDialogTrigger>
                         <DeleteWidgetDialog
                           widget={config}
-                          onDelete={() =>
-                            userPacks.deleteWidget(
-                              selectedPack().id,
-                              config.name,
-                            )
-                          }
+                          onDelete={() => {
+                            const packId = selectedPack().id;
+
+                            reportingFailure(
+                              () =>
+                                userPacks.deleteWidget(
+                                  packId,
+                                  config.name,
+                                ),
+                              showFailure('The widget was not deleted.'),
+                            );
+                          }}
                         />
                       </AlertDialog>
                     </TableCell>

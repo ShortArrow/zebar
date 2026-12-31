@@ -17,16 +17,31 @@ import {
   CreateWidgetPackArgs,
   useUserPacks,
 } from '~/common';
+import { reportingFailure } from '~/common/desktop/pack-list';
 import { WidgetPackCard } from './WidgetPackCard';
 import { CreateWidgetPackDialog } from './dialogs';
+import { showFailure } from './show-failure';
 
 export function WidgetPacksPage() {
   const navigate = useNavigate();
   const userPacks = useUserPacks();
 
   async function onCreatePack(args: CreateWidgetPackArgs) {
-    const newPack = await userPacks.createPack(args);
-    navigate(`/packs/${newPack.id}`);
+    const newPack = await reportingFailure(
+      () => userPacks.createPack(args),
+      showFailure('The pack was not created.'),
+    );
+
+    if (newPack) {
+      navigate(`/packs/${newPack.id}`);
+    }
+  }
+
+  function onDeletePack(packId: string) {
+    reportingFailure(
+      () => userPacks.deletePack(packId),
+      showFailure('The pack was not deleted.'),
+    );
   }
 
   return (
@@ -73,10 +88,7 @@ export function WidgetPacksPage() {
         <TabsContent value="downloaded" class="mt-6">
           <For each={userPacks.downloadedPacks()}>
             {pack => (
-              <WidgetPackCard
-                pack={pack}
-                onDelete={userPacks.deletePack}
-              />
+              <WidgetPackCard pack={pack} onDelete={onDeletePack} />
             )}
           </For>
         </TabsContent>
@@ -84,10 +96,7 @@ export function WidgetPacksPage() {
         <TabsContent value="custom" class="mt-6">
           <For each={userPacks.customPacks()}>
             {pack => (
-              <WidgetPackCard
-                pack={pack}
-                onDelete={userPacks.deletePack}
-              />
+              <WidgetPackCard pack={pack} onDelete={onDeletePack} />
             )}
           </For>
         </TabsContent>

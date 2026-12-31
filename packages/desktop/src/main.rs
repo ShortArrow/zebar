@@ -27,20 +27,27 @@ use crate::{
   providers::{ProviderEmission, ProviderManager},
   shell_state::ShellState,
   sys_tray::SysTray,
-  widget_factory::{WidgetFactory, WidgetOpenOptions},
+  widget_factory::{
+    WidgetFactory, WidgetOpenOptions, PACK_DATA_STAYED_EVENT,
+  },
   widget_pack::{
     MonitorSelection, WidgetPack, WidgetPackManager, WidgetPlacement,
   },
 };
 
+#[cfg(test)]
+mod app_commands;
 mod app_settings;
 mod asset_server;
 mod cli;
 mod commands;
 mod common;
 mod config_migration;
+#[cfg(test)]
+mod ipc_acl_tests;
 mod marketplace_installer;
 mod monitor_state;
+mod pack_set;
 mod providers;
 mod publish;
 mod shell_state;
@@ -272,6 +279,7 @@ fn listen_events(
   let app_handle = app_handle.clone();
   let mut widget_open_rx = widget_factory.open_tx.subscribe();
   let mut widget_close_rx = widget_factory.close_tx.subscribe();
+  let mut data_stayed_rx = widget_factory.data_stayed_tx.subscribe();
   let mut settings_change_rx = app_settings.settings_change_tx.subscribe();
   let mut monitors_change_rx = monitor_state.change_tx.subscribe();
   let mut widget_configs_change_rx =
@@ -292,6 +300,13 @@ fn listen_events(
           info!("Widget closed.");
           let _ = tray.refresh().await;
           let _ = app_handle.emit("widget-closed", widget_id);
+          Ok(())
+        },
+        Ok(stayed) = data_stayed_rx.recv() => {
+          // Addressed to the settings window, which shows it. As with the
+          // app's other events, a widget page that listens for this name
+          // without a target gets it too.
+          let _ = app_handle.emit_to("settings", PACK_DATA_STAYED_EVENT, stayed);
           Ok(())
         },
         Ok(_) = settings_change_rx.recv() => {

@@ -11,6 +11,14 @@ import { listen, type Event } from '@tauri-apps/api/event';
 import { createResource } from 'solid-js';
 import type { Widget, WidgetConfig, WidgetPack } from 'zebar';
 
+import { toaster } from '@glzr/components';
+import {
+  PACK_DATA_STAYED_EVENT,
+  packDataStayedNotice,
+  withoutWidget,
+  type PackDataStayed,
+} from './pack-list';
+
 export type CreateWidgetPackArgs = {
   name: string;
   version: string;
@@ -21,11 +29,11 @@ export type CreateWidgetPackArgs = {
 
 export type UpdateWidgetPackArgs = {
   name?: string;
+  version?: string;
   description?: string;
   tags?: string[];
   previewImages?: string[];
   repositoryUrl?: string;
-  widgets?: string[];
 };
 
 export type CreateWidgetArgs = {
@@ -99,6 +107,14 @@ export function UserPacksProvider(props: { children: JSX.Element }) {
       const newStates = { ...states };
       delete newStates[event.payload];
       return newStates;
+    });
+  });
+
+  // Tell of saved data that did not follow the rename of its pack.
+  listen(PACK_DATA_STAYED_EVENT, (event: Event<PackDataStayed>) => {
+    toaster.show({
+      ...packDataStayedNotice(event.payload),
+      variant: 'destructive',
     });
   });
 
@@ -218,15 +234,8 @@ export function UserPacksProvider(props: { children: JSX.Element }) {
   async function deleteWidget(packId: string, widgetName: string) {
     await invoke<void>('delete_widget_config', { packId, widgetName });
 
-    mutatePacks(packs =>
-      packs?.map(pack => {
-        return {
-          ...pack,
-          widgets: pack.widgets.filter(
-            widgetConfig => widgetConfig.name !== widgetName,
-          ),
-        };
-      }),
+    mutatePacks(
+      packs => packs && withoutWidget(packs, packId, widgetName),
     );
   }
 
