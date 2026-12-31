@@ -47,6 +47,7 @@ mod config_migration;
 mod ipc_acl_tests;
 mod marketplace_installer;
 mod monitor_state;
+mod pack_data_dirs;
 mod pack_set;
 mod providers;
 mod publish;

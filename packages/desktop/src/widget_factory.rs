@@ -32,6 +32,7 @@ use crate::{
   asset_server::create_init_url,
   common::PathExt,
   monitor_state::{Monitor, MonitorState},
+  pack_data_dirs::PackDataDirs,
   widget_pack::{
     AnchorPoint, DockConfig, DockEdge, PackRename, WidgetConfig,
     WidgetPack, WidgetPackManager, WidgetPlacement, ZOrder,
@@ -74,6 +75,9 @@ pub struct WidgetFactory {
 
   /// Map of widget ID's to their states.
   widget_states: Arc<Mutex<HashMap<String, WidgetState>>>,
+
+  /// Which folder each pack keeps its browser data in.
+  pack_data_dirs: Arc<Mutex<PackDataDirs>>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -117,15 +121,16 @@ enum CacheMove {
   /// The pack had no data.
   NothingToMove,
 
-  /// The ID of another pack differs only in case from the old or the new
-  /// ID, so nothing was moved. Where such IDs name one folder, the data
-  /// is the other pack's too.
+  /// The ID of another pack is the name of the data's folder, or differs
+  /// only in case from that name or from the new ID, so nothing was
+  /// moved. Where such names are one folder, the data can be the other
+  /// pack's too.
   SharedWithAnotherPack,
 }
 
-/// A try to move the browser data of a renamed pack that failed, so that
-/// the pack's widgets opened under the new ID without the data. The data,
-/// if the pack had any, stayed under the old ID.
+/// Browser data of a renamed pack that could neither be moved to the new
+/// ID nor be recorded as staying where it is. The pack's widgets open with
+/// it until the app quits, and may open without it after that.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PackDataStayed {
@@ -135,35 +140,46 @@ pub struct PackDataStayed {
   /// The ID the pack has now.
   pub new_id: String,
 
-  /// The folder of the old ID.
+  /// The folder the data is in.
   pub old_dir: PathBuf,
 
   /// Whether `old_dir` is there after the try, so that the data can be
   /// said to be in it.
   pub old_dir_exists: bool,
 
-  /// The folder the pack's widgets open their data in.
+  /// The folder the pack's widgets open their data in after a restart.
   pub new_dir: PathBuf,
 }
 
 impl PackDataStayed {
-  /// Returns what to tell about the data of the pack `old_id` after the
-  /// try to move it in `cache_dir` to `new_id` ended as `moved`: `None`
-  /// when the data is where the pack's widgets open it or was not the
-  /// pack's alone to move. `old_dir_exists` says whether the folder of
-  /// `old_id` is there after the try.
+  /// Returns what to tell about the data of the pack `old_id`, renamed to
+  /// `new_id`, after the try to move it from the folder `dir_name` of
+  /// `cache_dir` ended as `moved`. `dir_exists` says whether that folder
+  /// is there after the try.
+  ///
+  /// It is `None` unless the try failed and `is_recorded` says that the
+  /// record of the folder was not written. It is `None` too when no try
+  /// was made or nothing was moved because of another pack: the folder
+  /// named after `new_id` can then be the other pack's, and `new_dir`
+  /// must not be told as one to move away.
   fn after(
-    moved: &Result<CacheMove, String>,
+    moved: &Option<Result<CacheMove, String>>,
     cache_dir: &Path,
     old_id: &str,
     new_id: &str,
-    old_dir_exists: bool,
+    dir_name: &str,
+    is_recorded: bool,
+    dir_exists: bool,
   ) -> Option<Self> {
-    moved.as_ref().err().map(|_| Self {
+    if is_recorded || !matches!(moved, Some(Err(_))) {
+      return None;
+    }
+
+    Some(Self {
       old_id: old_id.to_string(),
       new_id: new_id.to_string(),
-      old_dir: cache_dir.join(old_id),
-      old_dir_exists,
+      old_dir: cache_dir.join(dir_name),
+      old_dir_exists: dir_exists,
       new_dir: cache_dir.join(new_id),
     })
   }
@@ -172,23 +188,6 @@ impl PackDataStayed {
 /// Name of the event that tells the settings window of a
 /// `PackDataStayed`.
 pub const PACK_DATA_STAYED_EVENT: &str = "pack-data-stayed";
-
-/// Sends on `data_stayed_tx` what `PackDataStayed::after` gives for the
-/// same arguments, if anything.
-fn tell_if_data_stayed(
-  data_stayed_tx: &broadcast::Sender<PackDataStayed>,
-  moved: &Result<CacheMove, String>,
-  cache_dir: &Path,
-  old_id: &str,
-  new_id: &str,
-  old_dir_exists: bool,
-) {
-  if let Some(stayed) =
-    PackDataStayed::after(moved, cache_dir, old_id, new_id, old_dir_exists)
-  {
-    let _ = data_stayed_tx.send(stayed);
-  }
-}
 
 /// One step of making a pack's open widgets and browser data follow its
 /// rename.
@@ -284,6 +283,8 @@ impl WidgetFactory {
     let (open_tx, _open_rx) = broadcast::channel(16);
     let (close_tx, _close_rx) = broadcast::channel(16);
     let (data_stayed_tx, _data_stayed_rx) = broadcast::channel(16);
+    let pack_data_dirs =
+      PackDataDirs::load(&app_settings.webview_cache_dir);
 
     Self {
       app_handle: app_handle.clone(),
@@ -298,6 +299,7 @@ impl WidgetFactory {
       monitor_state,
       widget_count: Arc::new(AtomicU32::new(0)),
       widget_states: Arc::new(Mutex::new(HashMap::new())),
+      pack_data_dirs: Arc::new(Mutex::new(pack_data_dirs)),
     }
   }
 
@@ -449,9 +451,7 @@ impl WidgetFactory {
       // Widgets from the same pack share their browser cache (i.e.
       // `localStorage`, `sessionStorage`, SW cache, etc.).
       // TODO: Add this as an ext method on the Tauri window.
-      .data_directory(
-        self.app_settings.webview_cache_dir.join(&widget_pack.id),
-      )
+      .data_directory(self.data_dir_to_open(&widget_pack.id).await)
       .build()?;
 
       // Widget coordinates might be modified when docked to an edge.
@@ -1007,8 +1007,8 @@ impl WidgetFactory {
   /// The pack's widgets are closed, its browser data (i.e.
   /// `localStorage`) is moved to the new ID, and the widgets are opened
   /// again under the new ID, as `rename_steps` orders it. If the data
-  /// cannot be moved, the widgets open without it and the data stays
-  /// under the old ID.
+  /// cannot be moved, it stays in its folder and the widgets open with
+  /// it there, as `PackDataDirs` records.
   ///
   /// `rename` keeps the packs as the rename left them until this is
   /// done, so the pack still has its new ID when its widgets open.
@@ -1064,56 +1064,207 @@ impl WidgetFactory {
   }
 
   /// Moves the browser data of the pack `old_id` to `new_id`, waiting for
-  /// the browser to let go of it, logs what became of it, and tells
-  /// `data_stayed_tx` of data that stayed.
+  /// the browser to let go of it, records the folder the pack keeps its
+  /// data in, logs what became of the data, and tells `data_stayed_tx`
+  /// of data that stayed.
   async fn move_pack_cache_and_tell(&self, old_id: &str, new_id: &str) {
     let cache_dir = self.app_settings.webview_cache_dir.clone();
-    let (old, new) = (old_id.to_string(), new_id.to_string());
 
-    let live_pack_ids = self
-      .widget_pack_manager
-      .widget_packs()
-      .await
-      .into_keys()
-      .collect::<Vec<_>>();
+    let live_pack_ids = self.live_pack_ids().await;
 
-    let moved = {
-      let cache_dir = cache_dir.clone();
+    let (old_dir_name, keeps_its_folder) = {
+      let mut dirs = self.pack_data_dirs.lock().await;
 
-      task::spawn_blocking(move || {
-        Self::move_pack_cache_retrying(
-          &cache_dir,
-          &old,
-          &new,
-          &live_pack_ids,
-          CACHE_MOVE_ATTEMPTS,
-          CACHE_MOVE_PAUSE,
+      // Not `dir_name`: a pack that never opened may be named after a
+      // folder that is recorded as another pack's.
+      let old_dir_name = Self::data_dir_name_to_open(
+        &mut dirs,
+        &cache_dir,
+        old_id,
+        &live_pack_ids,
+      );
+      let keeps_its_folder =
+        Self::keeps_data_dir_on_rename(&dirs, old_id, new_id);
+
+      // Recorded before the move, so that the data is found if the app
+      // quits, or a widget opens, while the move is tried.
+      dirs.renamed(old_id, new_id, &old_dir_name);
+      self.save_pack_data_dirs(&dirs);
+
+      (old_dir_name, keeps_its_folder)
+    };
+
+    let moved = match keeps_its_folder {
+      true => None,
+      false => {
+        let (cache_dir, from, new) =
+          (cache_dir.clone(), old_dir_name.clone(), new_id.to_string());
+
+        Some(
+          task::spawn_blocking(move || {
+            Self::move_pack_cache_retrying(
+              &cache_dir,
+              &from,
+              &new,
+              &live_pack_ids,
+              CACHE_MOVE_ATTEMPTS,
+              CACHE_MOVE_PAUSE,
+            )
+          })
+          .await
+          .map_err(|err| err.to_string())
+          .and_then(|moved| moved.map_err(|err| err.to_string())),
         )
-      })
-      .await
-      .map_err(|err| err.to_string())
-      .and_then(|moved| moved.map_err(|err| err.to_string()))
+      }
+    };
+
+    let dir_name = Self::data_dir_name_after_rename(
+      &moved,
+      &old_dir_name,
+      old_id,
+      new_id,
+    );
+
+    let is_recorded = {
+      let mut dirs = self.pack_data_dirs.lock().await;
+      dirs.renamed(old_id, new_id, &dir_name);
+      self.save_pack_data_dirs(&dirs)
     };
 
     match &moved {
-      Ok(moved) => info!(
+      Some(Ok(moved)) => info!(
         "Browser data of pack {} renamed to {}: {:?}.",
         old_id, new_id, moved
       ),
-      Err(err) => warn!(
-        "Browser data of pack {} stays under its old name, not {}: {}",
-        old_id, new_id, err
+      Some(Err(err)) => warn!(
+        "Browser data of pack {} renamed to {} stays in the folder {}: {}",
+        old_id, new_id, dir_name, err
+      ),
+      None => info!(
+        "Browser data of pack {} renamed to {} stays in the folder {}.",
+        old_id, new_id, dir_name
       ),
     }
 
-    tell_if_data_stayed(
-      &self.data_stayed_tx,
+    let stayed = PackDataStayed::after(
       &moved,
       &cache_dir,
       old_id,
       new_id,
-      cache_dir.join(old_id).is_dir(),
+      &dir_name,
+      is_recorded,
+      cache_dir.join(&dir_name).is_dir(),
     );
+
+    if let Some(stayed) = stayed {
+      let _ = self.data_stayed_tx.send(stayed);
+    }
+  }
+
+  /// Returns the IDs of all packs.
+  async fn live_pack_ids(&self) -> Vec<String> {
+    self
+      .widget_pack_manager
+      .widget_packs()
+      .await
+      .into_keys()
+      .collect()
+  }
+
+  /// Writes the record of pack data folders, and returns whether it was
+  /// written. A failure is logged as an error, so it is in `errors.log`.
+  fn save_pack_data_dirs(&self, dirs: &PackDataDirs) -> bool {
+    match dirs.save(&self.app_settings.webview_cache_dir) {
+      Ok(()) => true,
+      Err(err) => {
+        error!("Could not write the record of pack data folders: {}", err);
+        false
+      }
+    }
+  }
+
+  /// Whether the pack `old_id` keeps its data folder, with no try to
+  /// move it, when it is renamed to `new_id`: when the folder is already
+  /// named `new_id`, or when the folder named `new_id` is the recorded
+  /// folder of another pack, which a move would take from that pack.
+  fn keeps_data_dir_on_rename(
+    dirs: &PackDataDirs,
+    old_id: &str,
+    new_id: &str,
+  ) -> bool {
+    dirs.dir_name(old_id) == new_id
+      || dirs.is_dir_of_another_pack(new_id, old_id)
+  }
+
+  /// Returns the name of the folder the pack `old_id`, renamed to
+  /// `new_id`, keeps its data in after the try to move the data from the
+  /// folder `old_dir_name` ended as `moved`.
+  ///
+  /// It is `old_dir_name` when the try failed or none was made, and also
+  /// when nothing was moved because of another pack's ID while the folder
+  /// was not named after `old_id`: that folder is recorded as this pack's
+  /// alone. Otherwise it is `new_id`.
+  fn data_dir_name_after_rename(
+    moved: &Option<Result<CacheMove, String>>,
+    old_dir_name: &str,
+    old_id: &str,
+    new_id: &str,
+  ) -> String {
+    let stays = match moved {
+      Some(Ok(CacheMove::SharedWithAnotherPack)) => old_dir_name != old_id,
+      Some(Ok(_)) => false,
+      Some(Err(_)) | None => true,
+    };
+
+    if stays { old_dir_name } else { new_id }.to_string()
+  }
+
+  /// Returns the name of the folder in `cache_dir` the pack opens its
+  /// browser data in, as `PackDataDirs::dir_name_to_open` gives it.
+  fn data_dir_name_to_open(
+    dirs: &mut PackDataDirs,
+    cache_dir: &Path,
+    pack_id: &str,
+    live_pack_ids: &[String],
+  ) -> String {
+    dirs.dir_name_to_open(pack_id, live_pack_ids, |name| {
+      cache_dir.join(name).exists()
+    })
+  }
+
+  /// Returns the folder a widget of the pack opens its browser data in,
+  /// and writes the record when the pack got a folder of its own.
+  async fn data_dir_to_open(&self, pack_id: &str) -> PathBuf {
+    let cache_dir = &self.app_settings.webview_cache_dir;
+    let live_pack_ids = self.live_pack_ids().await;
+    let mut dirs = self.pack_data_dirs.lock().await;
+    let before = dirs.clone();
+
+    let dir_name = Self::data_dir_name_to_open(
+      &mut dirs,
+      cache_dir,
+      pack_id,
+      &live_pack_ids,
+    );
+
+    if *dirs != before {
+      self.save_pack_data_dirs(&dirs);
+    }
+
+    cache_dir.join(dir_name)
+  }
+
+  /// Forgets the browser data folder of a pack that was deleted. The
+  /// data itself stays on disk.
+  pub async fn forget_pack_data_dir(&self, pack_id: &str) {
+    let mut dirs = self.pack_data_dirs.lock().await;
+    let before = dirs.clone();
+
+    dirs.forget(pack_id);
+
+    if *dirs != before {
+      self.save_pack_data_dirs(&dirs);
+    }
   }
 
   /// Returns the steps that make `widgets`, the open widgets of a renamed
@@ -1188,17 +1339,18 @@ impl WidgetFactory {
     starts
   }
 
-  /// Moves the browser data of the pack `old_id` in `cache_dir` to
-  /// `new_id`.
+  /// Moves the browser data in the folder `old_id` of `cache_dir` to the
+  /// folder `new_id`. `old_id` is the name of the folder the renamed pack
+  /// keeps its data in, which is not always the ID it had.
   ///
   /// Data that was left under `new_id` is set aside, not deleted, so that
   /// the renamed pack opens with its own data or with none. No pack owns
   /// such data: `live_pack_ids`, the IDs of all packs after the rename,
   /// held no `new_id` before it.
   ///
-  /// Nothing is moved if the ID of another pack differs only in case from
-  /// `old_id` or `new_id`: where such IDs name one folder, that folder is
-  /// the other pack's too.
+  /// Nothing is moved if the ID of another pack is `old_id`, or differs
+  /// only in case from `old_id` or `new_id`: where such names are one
+  /// folder, that folder can be the other pack's too.
   fn move_pack_cache(
     cache_dir: &Path,
     old_id: &str,
@@ -1732,20 +1884,29 @@ mod tests {
       .unwrap()
   }
 
-  #[test]
-  fn data_that_could_not_be_moved_is_told_with_both_folders() {
-    let cache_dir = Path::new("cache");
-
-    let stayed = PackDataStayed::after(
-      &Err("in use".to_string()),
-      cache_dir,
+  /// What is told of the pack `first`, renamed to `third`.
+  fn told(
+    moved: Option<Result<CacheMove, String>>,
+    is_recorded: bool,
+    dir_exists: bool,
+  ) -> Option<PackDataStayed> {
+    PackDataStayed::after(
+      &moved,
+      Path::new("cache"),
       "first",
       "third",
-      true,
-    );
+      "first",
+      is_recorded,
+      dir_exists,
+    )
+  }
+
+  #[test]
+  fn data_that_was_neither_moved_nor_recorded_is_told_with_both_folders() {
+    let cache_dir = Path::new("cache");
 
     assert_eq!(
-      stayed,
+      told(Some(Err("in use".to_string())), false, true),
       Some(PackDataStayed {
         old_id: "first".to_string(),
         new_id: "third".to_string(),
@@ -1757,34 +1918,26 @@ mod tests {
   }
 
   #[test]
-  fn data_whose_old_folder_is_gone_is_told_as_not_there() {
-    let stayed = PackDataStayed::after(
-      &Err("could not set aside".to_string()),
-      Path::new("cache"),
-      "first",
-      "third",
-      false,
-    );
+  fn data_whose_folder_is_gone_is_told_as_not_there() {
+    let stayed = told(Some(Err("in use".to_string())), false, false);
 
     assert_eq!(stayed.map(|stayed| stayed.old_dir_exists), Some(false));
   }
 
   #[test]
-  fn data_that_moved_or_was_not_there_to_move_is_not_told() {
-    for moved in [
-      CacheMove::Moved,
-      CacheMove::NothingToMove,
-      CacheMove::SharedWithAnotherPack,
-    ] {
-      let stayed = PackDataStayed::after(
-        &Ok(moved),
-        Path::new("cache"),
-        "first",
-        "third",
-        true,
-      );
+  fn data_whose_folder_is_recorded_is_not_told() {
+    assert_eq!(told(Some(Err("in use".to_string())), true, true), None);
+  }
 
-      assert_eq!(stayed, None);
+  #[test]
+  fn data_that_no_failed_move_left_behind_is_not_told() {
+    for moved in [
+      None,
+      Some(Ok(CacheMove::Moved)),
+      Some(Ok(CacheMove::NothingToMove)),
+      Some(Ok(CacheMove::SharedWithAnotherPack)),
+    ] {
+      assert_eq!(told(moved, false, true), None);
     }
   }
 
@@ -1811,45 +1964,72 @@ mod tests {
   }
 
   #[test]
-  fn data_that_could_not_be_moved_reaches_the_channel() {
-    let (data_stayed_tx, mut data_stayed_rx) = broadcast::channel(1);
-    let cache_dir = Path::new("cache");
+  fn a_pack_whose_data_was_not_moved_keeps_its_folder() {
+    let failed = Some(Err("in use".to_string()));
 
-    tell_if_data_stayed(
-      &data_stayed_tx,
-      &Err("in use".to_string()),
-      cache_dir,
-      "first",
-      "third",
-      true,
-    );
+    for moved in [failed, None] {
+      assert_eq!(
+        WidgetFactory::data_dir_name_after_rename(
+          &moved, "first", "first", "third"
+        ),
+        "first"
+      );
+    }
+  }
 
+  #[test]
+  fn a_pack_whose_move_did_not_fail_uses_the_folder_of_its_new_id() {
+    for moved in [
+      CacheMove::Moved,
+      CacheMove::NothingToMove,
+      CacheMove::SharedWithAnotherPack,
+    ] {
+      assert_eq!(
+        WidgetFactory::data_dir_name_after_rename(
+          &Some(Ok(moved)),
+          "first",
+          "first",
+          "third"
+        ),
+        "third"
+      );
+    }
+  }
+
+  #[test]
+  fn a_recorded_folder_is_kept_when_another_packs_id_stops_the_move() {
     assert_eq!(
-      data_stayed_rx.try_recv().ok(),
-      PackDataStayed::after(
-        &Err("in use".to_string()),
-        cache_dir,
+      WidgetFactory::data_dir_name_after_rename(
+        &Some(Ok(CacheMove::SharedWithAnotherPack)),
         "first",
         "third",
-        true
-      )
+        "fourth"
+      ),
+      "first"
     );
   }
 
   #[test]
-  fn data_that_moved_does_not_reach_the_channel() {
-    let (data_stayed_tx, mut data_stayed_rx) = broadcast::channel(1);
+  fn no_move_is_tried_onto_the_packs_own_or_another_packs_folder() {
+    let mut dirs = PackDataDirs::default();
+    dirs.renamed("first", "third", "first");
 
-    tell_if_data_stayed(
-      &data_stayed_tx,
-      &Ok(CacheMove::Moved),
-      Path::new("cache"),
-      "first",
-      "third",
-      true,
-    );
+    let keeps = |old_id, new_id| {
+      WidgetFactory::keeps_data_dir_on_rename(&dirs, old_id, new_id)
+    };
 
-    assert!(data_stayed_rx.try_recv().is_err());
+    assert!(keeps("third", "first"));
+    assert!(keeps("second", "first"));
+    assert!(!keeps("second", "fourth"));
+  }
+
+  #[test]
+  fn a_widget_opens_its_data_in_the_folder_of_the_record() {
+    let source = source_above_tests();
+
+    assert!(source.contains(
+      ".data_directory(self.data_dir_to_open(&widget_pack.id).await)"
+    ));
   }
 
   /// The source of this file above its tests.
@@ -1872,7 +2052,115 @@ mod tests {
 
     assert!(follow.contains("CACHE_MOVE_ATTEMPTS,\n"));
     assert!(follow.contains("CACHE_MOVE_PAUSE,\n"));
-    assert!(follow.contains("tell_if_data_stayed(\n"));
+  }
+
+  #[test]
+  fn follow_records_the_folder_and_tells_of_data_it_could_not_record() {
+    let follow = source_above_tests()
+      .split("async fn move_pack_cache_and_tell")
+      .nth(1)
+      .and_then(|rest| rest.split("\n  }\n").next())
+      .unwrap();
+
+    assert!(follow.contains(
+      "dirs.renamed(old_id, new_id, &dir_name);\n      self.save_pack_data_dirs(&dirs)"
+    ));
+    assert!(follow.contains("PackDataStayed::after(\n"));
+    assert!(follow.contains("self.data_stayed_tx.send(stayed)"));
+  }
+
+  #[test]
+  fn rename_of_a_pack_never_opened_leaves_another_packs_folder() {
+    let cache_dir = scratch_cache_dir("never-opened");
+    write_cache(&cache_dir, "first", "of the pack third");
+    let mut dirs = PackDataDirs::default();
+    dirs.renamed("first", "third", "first");
+
+    let from = WidgetFactory::data_dir_name_to_open(
+      &mut dirs,
+      &cache_dir,
+      "first",
+      &live(&["third", "fourth"]),
+    );
+    let moved = WidgetFactory::move_pack_cache(
+      &cache_dir,
+      &from,
+      "fourth",
+      &live(&["third", "fourth"]),
+    )
+    .unwrap();
+
+    assert_eq!(moved, CacheMove::NothingToMove);
+    assert_eq!(
+      read_cache(&cache_dir, "first").as_deref(),
+      Some("of the pack third")
+    );
+  }
+
+  #[test]
+  fn a_record_that_could_not_be_written_is_logged_as_an_error() {
+    let save = source_above_tests()
+      .split("fn save_pack_data_dirs(")
+      .nth(1)
+      .and_then(|rest| rest.split("\n  }\n").next())
+      .unwrap();
+
+    assert!(save.contains("error!("));
+  }
+
+  #[test]
+  fn follow_moves_the_folder_the_pack_would_open() {
+    let follow = source_above_tests()
+      .split("async fn move_pack_cache_and_tell")
+      .nth(1)
+      .and_then(|rest| rest.split("\n  }\n").next())
+      .unwrap();
+
+    assert!(follow.contains("Self::data_dir_name_to_open("));
+  }
+
+  #[test]
+  fn follow_records_the_folder_before_it_tries_the_move() {
+    let follow = source_above_tests()
+      .split("async fn move_pack_cache_and_tell")
+      .nth(1)
+      .and_then(|rest| rest.split("\n  }\n").next())
+      .unwrap();
+
+    let before_move =
+      follow.split("move_pack_cache_retrying(").next().unwrap();
+
+    assert!(
+      before_move.contains("dirs.renamed(old_id, new_id, &old_dir_name);")
+    );
+    assert!(before_move.contains("self.save_pack_data_dirs(&dirs);"));
+  }
+
+  #[test]
+  fn a_pack_whose_deletion_failed_after_it_was_gone_is_forgotten_too() {
+    let delete = include_str!("commands.rs")
+      .split("pub async fn delete_widget_pack(")
+      .nth(1)
+      .and_then(|rest| rest.split("\n}\n").next())
+      .unwrap();
+
+    let before_forget =
+      delete.split("forget_pack_data_dir").next().unwrap();
+
+    assert!(!before_forget.contains('?'));
+    assert!(before_forget.contains("widget_pack_by_id(&pack_id)"));
+  }
+
+  #[test]
+  fn deleting_a_pack_forgets_its_data_folder() {
+    let delete = include_str!("commands.rs")
+      .split("pub async fn delete_widget_pack(")
+      .nth(1)
+      .and_then(|rest| rest.split("\n}\n").next())
+      .unwrap();
+
+    assert!(delete
+      .contains("widget_factory.forget_pack_data_dir(&pack_id).await;"));
   }
 
   #[test]

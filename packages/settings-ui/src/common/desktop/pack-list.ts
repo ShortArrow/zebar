@@ -120,7 +120,10 @@ export async function saveAndFollowRename(args: {
 /** Name of the event by which the app tells of a `PackDataStayed`. */
 export const PACK_DATA_STAYED_EVENT = 'pack-data-stayed';
 
-/** Browser data of a renamed pack that stayed under the pack's old ID. */
+/**
+ * Browser data of a renamed pack that could neither be moved to the new
+ * ID nor be recorded as staying where it is.
+ */
 export type PackDataStayed = {
   oldId: string;
   newId: string;
@@ -131,7 +134,7 @@ export type PackDataStayed = {
 
 /**
  * Returns the words that tell a person that the saved data of a renamed
- * pack was not moved, where it is and how to get it back. The steps hold
+ * pack was not moved, where it is and how to keep it. The steps hold
  * only while the pack keeps the name it was given: after another rename
  * they would put the data under a name the pack no longer has. When the
  * old folder is not there, the words give neither a place nor steps,
@@ -153,6 +156,6 @@ export function packDataStayedNotice(stayed: PackDataStayed): {
 
   return {
     title,
-    description: `It is still in ${stayed.oldDir}. Only while the pack is still named ${stayed.newId}: to use the data, quit Zebar, move the folder ${stayed.newDir} away and rename the first folder to ${stayed.newId}. If the pack has been renamed again, do not follow these steps.`,
+    description: `The data is in ${stayed.oldDir}. Zebar uses it until it quits. Do these three steps only if the pack's widgets open without the data after a restart: Quit Zebar. If ${stayed.newDir} exists, move it away. Rename ${stayed.oldDir} to ${stayed.newId}. Do this only while the pack is named ${stayed.newId}.`,
   };
 }

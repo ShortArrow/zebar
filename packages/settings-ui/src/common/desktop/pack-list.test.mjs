@@ -208,7 +208,7 @@ test('data that stayed is told with where it is, and with steps for as long as t
     title:
       'The saved data of the pack renamed from first to third was not moved.',
     description:
-      'It is still in C:\\cache\\first. Only while the pack is still named third: to use the data, quit Zebar, move the folder C:\\cache\\third away and rename the first folder to third. If the pack has been renamed again, do not follow these steps.',
+      "The data is in C:\\cache\\first. Zebar uses it until it quits. Do these three steps only if the pack's widgets open without the data after a restart: Quit Zebar. If C:\\cache\\third exists, move it away. Rename C:\\cache\\first to third. Do this only while the pack is named third.",
   });
 });
 
