@@ -972,6 +972,9 @@ impl WidgetFactory {
           false,
         )
         .await
+        .with_context(|| {
+          format!("{} from {}", widget_state.name, widget_state.pack_id)
+        })
     })
     .await
   }
@@ -1299,7 +1302,10 @@ impl WidgetFactory {
   }
 }
 
-/// Runs `launch` for each item in order, and stops at the first failure.
+/// Runs `launch` for each item in order. A failure does not stop the
+/// items after it.
+///
+/// Returns an error that names every failure, once all items were tried.
 async fn launch_each<T, F, Fut>(
   items: Vec<T>,
   mut launch: F,
@@ -1308,11 +1314,25 @@ where
   F: FnMut(T) -> Fut,
   Fut: Future<Output = anyhow::Result<()>>,
 {
+  let item_count = items.len();
+  let mut failures = Vec::new();
+
   for item in items {
-    launch(item).await?;
+    if let Err(err) = launch(item).await {
+      failures.push(format!("{:#}", err));
+    }
   }
 
-  Ok(())
+  if failures.is_empty() {
+    return Ok(());
+  }
+
+  bail!(
+    "{} of {} widgets failed to relaunch: {}",
+    failures.len(),
+    item_count,
+    failures.join("; ")
+  )
 }
 
 #[cfg(test)]
@@ -1912,5 +1932,71 @@ mod tests {
     assert_eq!(moved, CacheMove::Moved);
     assert_eq!(read_cache(&cache_dir, "third").as_deref(), Some("kept"));
     assert!(!cache_dir.join("first").exists());
+  }
+
+  /// Opens every item except the ones named in `failing`, and records
+  /// the order in which a launch was tried.
+  async fn launch_all_but(
+    items: &[&str],
+    failing: &[&str],
+  ) -> (Vec<String>, anyhow::Result<()>) {
+    let tried = std::sync::Mutex::new(Vec::new());
+
+    let res = launch_each(items.to_vec(), |item| {
+      tried.lock().unwrap().push(item.to_string());
+      let fails = failing.contains(&item);
+
+      async move {
+        if fails {
+          anyhow::bail!("{} cannot open", item);
+        }
+
+        Ok(())
+      }
+    })
+    .await;
+
+    (tried.into_inner().unwrap(), res)
+  }
+
+  #[tokio::test]
+  async fn a_widget_that_fails_to_relaunch_does_not_stop_the_ones_after_it(
+  ) {
+    let (tried, _) =
+      launch_all_but(&["bar", "clock", "tray"], &["bar"]).await;
+
+    assert_eq!(tried, ["bar", "clock", "tray"]);
+  }
+
+  #[tokio::test]
+  async fn every_widget_that_failed_to_relaunch_is_named_in_the_error() {
+    let (_, res) =
+      launch_all_but(&["bar", "clock", "tray"], &["bar", "tray"]).await;
+
+    let message = format!("{:?}", res.unwrap_err());
+    assert!(message.contains("2 of 3"), "{message}");
+    assert!(message.contains("bar cannot open"), "{message}");
+    assert!(message.contains("tray cannot open"), "{message}");
+  }
+
+  #[tokio::test]
+  async fn relaunch_succeeds_when_every_widget_opens() {
+    let (tried, res) = launch_all_but(&["bar", "clock"], &[]).await;
+
+    assert_eq!(tried, ["bar", "clock"]);
+    assert!(res.is_ok());
+  }
+
+  #[test]
+  fn relaunch_by_ids_runs_its_widgets_through_launch_each() {
+    let source = include_str!("widget_factory.rs");
+    let body = source
+      .split("pub async fn relaunch_by_ids(")
+      .nth(1)
+      .and_then(|rest| rest.split("\n  }\n").next())
+      .unwrap();
+
+    assert!(body.contains("launch_each(changed_states, "), "{body}");
+    assert!(!body.contains(".await?"), "{body}");
   }
 }
