@@ -489,18 +489,30 @@ impl WidgetFactory {
       )
       .build()?;
 
+      // A step that fails from here on closes the window: it is not yet
+      // in the widget states, so nothing else would.
+      let close_window = || {
+        let _ = window.destroy();
+      };
+
       // Widget coordinates might be modified when docked to an edge.
       let (size, position) = match placement.dock_to_edge.enabled {
         false => (coordinates.size, coordinates.position),
-        true => self.dock_to_edge(
-          &window,
-          &placement.dock_to_edge,
-          &coordinates,
+        true => or_close(
+          self.dock_to_edge(
+            &window,
+            &placement.dock_to_edge,
+            &coordinates,
+          ),
+          close_window,
         )?,
       };
 
       // Adjust the z-order of the window.
-      Self::set_z_order(&window, &widget_config.z_order, placement)?;
+      or_close(
+        Self::set_z_order(&window, &widget_config.z_order, placement),
+        close_window,
+      )?;
 
       info!("Positioning widget to {:?} {:?}", size, position);
 
@@ -538,8 +550,10 @@ impl WidgetFactory {
       #[cfg(target_os = "windows")]
       {
         state.window_handle = {
-          let handle =
-            window.hwnd().context("Failed to get window handle.")?;
+          let handle = or_close(
+            window.hwnd().context("Failed to get window handle."),
+            close_window,
+          )?;
 
           Some(handle.0 as isize)
         };
@@ -1413,6 +1427,18 @@ fn forget_opened_preset(
   });
 }
 
+/// Returns `result`, and runs `close` first if it is an error.
+fn or_close<T>(
+  result: anyhow::Result<T>,
+  close: impl FnOnce(),
+) -> anyhow::Result<T> {
+  if result.is_err() {
+    close();
+  }
+
+  result
+}
+
 #[cfg(test)]
 mod tests {
   use std::fs;
@@ -2098,5 +2124,26 @@ mod tests {
     forget_opened_preset(&mut failed, "first", "bar", "wide");
 
     assert_eq!(failed, vec![startup_config("first", "bar")]);
+  }
+
+  #[test]
+  fn a_step_that_fails_after_the_window_is_built_closes_the_window() {
+    let mut closed = 0;
+
+    let result: anyhow::Result<()> =
+      or_close(Err(anyhow::anyhow!("no handle")), || closed += 1);
+
+    assert!(result.is_err());
+    assert_eq!(closed, 1);
+  }
+
+  #[test]
+  fn a_step_that_succeeds_leaves_the_window_open() {
+    let mut closed = 0;
+
+    let result = or_close(Ok(7), || closed += 1);
+
+    assert_eq!(result.unwrap(), 7);
+    assert_eq!(closed, 0);
   }
 }
