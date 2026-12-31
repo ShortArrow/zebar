@@ -31,7 +31,7 @@ use crate::{
   asset_server::create_init_url,
   common::PathExt,
   monitor_state::{Monitor, MonitorState},
-  pack_data_dirs::{CacheMove, PackDataDirs},
+  pack_data_dirs::{CacheMove, DirToOpen, PackDataDirs},
   widget_pack::{
     AnchorPoint, DockConfig, DockEdge, PackRename, WidgetConfig,
     WidgetPack, WidgetPackManager, WidgetPlacement, ZOrder,
@@ -132,6 +132,10 @@ pub struct PackDataStayed {
 
   /// The folder the pack's widgets open their data in.
   pub new_dir: PathBuf,
+
+  /// The name `old_dir` has to get, once `new_dir` is moved away, for the
+  /// pack's widgets to open the data.
+  pub name_for_data: String,
 }
 
 impl PackDataStayed {
@@ -147,14 +151,15 @@ impl PackDataStayed {
     new_id: &str,
     old_dir: &Path,
     old_dir_exists: bool,
-    new_dir: &Path,
+    new_dir: &DirToOpen,
   ) -> Option<Self> {
     moved.as_ref().err().map(|_| Self {
       old_id: old_id.to_string(),
       new_id: new_id.to_string(),
       old_dir: old_dir.to_path_buf(),
       old_dir_exists,
-      new_dir: new_dir.to_path_buf(),
+      new_dir: new_dir.path.clone(),
+      name_for_data: new_dir.name_for_data.clone(),
     })
   }
 }
@@ -172,7 +177,7 @@ fn tell_if_data_stayed(
   new_id: &str,
   old_dir: &Path,
   old_dir_exists: bool,
-  new_dir: &Path,
+  new_dir: &DirToOpen,
 ) {
   if let Some(stayed) = PackDataStayed::after(
     moved,
@@ -1755,6 +1760,13 @@ mod tests {
       .unwrap()
   }
 
+  fn third_dir() -> DirToOpen {
+    DirToOpen {
+      path: PathBuf::from("third-dir"),
+      name_for_data: "third".to_string(),
+    }
+  }
+
   #[test]
   fn data_that_could_not_be_moved_is_told_with_both_folders() {
     let cache_dir = Path::new("cache");
@@ -1765,7 +1777,7 @@ mod tests {
       "third",
       &cache_dir.join("first"),
       true,
-      &cache_dir.join("third"),
+      &third_dir(),
     );
 
     assert_eq!(
@@ -1775,7 +1787,8 @@ mod tests {
         new_id: "third".to_string(),
         old_dir: cache_dir.join("first"),
         old_dir_exists: true,
-        new_dir: cache_dir.join("third"),
+        new_dir: PathBuf::from("third-dir"),
+        name_for_data: "third".to_string(),
       })
     );
   }
@@ -1788,7 +1801,7 @@ mod tests {
       "third",
       Path::new("first-dir"),
       false,
-      Path::new("third-dir"),
+      &third_dir(),
     );
 
     assert_eq!(stayed.map(|stayed| stayed.old_dir_exists), Some(false));
@@ -1809,7 +1822,7 @@ mod tests {
         "third",
         Path::new("first-dir"),
         true,
-        Path::new("third-dir"),
+        &third_dir(),
       );
 
       assert_eq!(stayed, None);
@@ -1824,6 +1837,7 @@ mod tests {
       old_dir: PathBuf::from("first-dir"),
       old_dir_exists: true,
       new_dir: PathBuf::from("third-dir"),
+      name_for_data: "third".to_string(),
     };
 
     assert_eq!(
@@ -1834,6 +1848,7 @@ mod tests {
         "oldDir": "first-dir",
         "oldDirExists": true,
         "newDir": "third-dir",
+        "nameForData": "third",
       })
     );
   }
@@ -1850,7 +1865,7 @@ mod tests {
       "third",
       &cache_dir.join("first"),
       true,
-      &cache_dir.join("third"),
+      &third_dir(),
     );
 
     assert_eq!(
@@ -1861,7 +1876,7 @@ mod tests {
         "third",
         &cache_dir.join("first"),
         true,
-        &cache_dir.join("third")
+        &third_dir()
       )
     );
   }
@@ -1877,7 +1892,7 @@ mod tests {
       "third",
       Path::new("first-dir"),
       true,
-      Path::new("third-dir"),
+      &third_dir(),
     );
 
     assert!(data_stayed_rx.try_recv().is_err());
@@ -1998,7 +2013,7 @@ mod tests {
     assert_eq!(read_cache(&cache_dir, "first").as_deref(), Some("kept"));
     assert_eq!(cache_folders(&cache_dir), vec!["first"]);
     assert_eq!(
-      PackDataDirs::new(&cache_dir).dir_to_open("third"),
+      PackDataDirs::new(&cache_dir).dir_to_open("third").path,
       cache_dir.join("first")
     );
   }

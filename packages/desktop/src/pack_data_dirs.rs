@@ -171,6 +171,17 @@ fn is_same_dir(a: &Path, b: &Path) -> bool {
   }
 }
 
+/// The folder a pack opens its data in, and how to put other data in its
+/// place by hand.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DirToOpen {
+  pub path: PathBuf,
+
+  /// The name to give to a folder without a mark that counts, once `path`
+  /// is moved away, so that the pack opens it. No other folder has it.
+  pub name_for_data: String,
+}
+
 impl PackDataDirs {
   pub fn new(cache_dir: &Path) -> Self {
     Self {
@@ -217,9 +228,18 @@ impl PackDataDirs {
   }
 
   /// Returns the folder the pack would open its data in.
-  pub fn dir_to_open(&self, pack_id: &str) -> PathBuf {
+  pub fn dir_to_open(&self, pack_id: &str) -> DirToOpen {
     let _changing = self.lock();
-    self.cache_dir.join(self.dir_name_to_open(pack_id))
+    let dir_name = self.dir_name_to_open(pack_id);
+
+    let name_for_data = Self::names_of(pack_id)
+      .find(|name| is_one_name(name, &dir_name) || !self.exists(name))
+      .expect("a folder name that is free");
+
+    DirToOpen {
+      path: self.cache_dir.join(dir_name),
+      name_for_data,
+    }
   }
 
   /// Returns the folder to tell the user of when the pack's data could not
@@ -484,6 +504,12 @@ impl PackDataDirs {
     changing
   }
 
+  /// The names of folders that are the pack's without a mark that counts.
+  fn names_of(pack_id: &str) -> impl Iterator<Item = String> + '_ {
+    std::iter::once(pack_id.to_string())
+      .chain((1u32..).map(move |n| own_name(pack_id, n)))
+  }
+
   fn exists(&self, dir_name: &str) -> bool {
     self.cache_dir.join(dir_name).exists()
   }
@@ -508,8 +534,7 @@ impl PackDataDirs {
         })
       })
       .unwrap_or_else(|| {
-        std::iter::once(pack_id.to_string())
-          .chain((1u32..).map(|n| own_name(pack_id, n)))
+        Self::names_of(pack_id)
           .find(|name| match self.owner(name) {
             // Not found above when the ID is a path or a name the system
             // spells otherwise.
@@ -1396,6 +1421,43 @@ mod tests {
     assert_eq!(open_and_read(&dirs, "first").as_deref(), Some("new pack"));
   }
 
+  /// Does what the red notice says to do, and starts the app again.
+  fn follow_notice(
+    dirs: &PackDataDirs,
+    old_dir_name: &str,
+    new_id: &str,
+  ) -> PackDataDirs {
+    let opened = dirs.dir_to_open(new_id);
+    let old_dir = dirs.cache_dir.join(old_dir_name);
+
+    fs::rename(opened.path, dirs.cache_dir.join("moved away")).unwrap();
+    let target = dirs.cache_dir.join(opened.name_for_data);
+    assert!(!target.exists(), "{target:?}");
+    fs::rename(old_dir, target).unwrap();
+    restarted(dirs)
+  }
+
+  /// The steps of the red notice, when the pack opens a folder that still
+  /// has the name of the pack that was deleted under the new ID.
+  #[test]
+  fn data_opens_after_the_steps_of_the_notice_whatever_the_folder_is_called(
+  ) {
+    let dirs = scratch("notice-steps-old-name");
+    open_and_write(&dirs, "first", "own");
+    open_and_write(&dirs, "second", "deleted");
+    rename_pack_in_use(&dirs, "second", "third");
+    open_and_write(&dirs, "locked", "locked");
+    hide_mark(&dirs, "locked");
+    let dirs = PackDataDirs::new(&dirs.cache_dir);
+    assert!(rename_pack(&dirs, "first", "third").is_err());
+    show_mark(&dirs, "locked");
+
+    let dirs = follow_notice(&dirs, "first", "third");
+
+    assert_eq!(open_and_read(&dirs, "third").as_deref(), Some("own"));
+    assert_eq!(open_and_read(&dirs, "second"), None);
+  }
+
   /// The steps of the red notice, when the pack's name is that of a folder
   /// with another pack's data.
   #[test]
@@ -1410,12 +1472,9 @@ mod tests {
     let dirs = PackDataDirs::new(&dirs.cache_dir);
     assert!(rename_pack(&dirs, "first", "third").is_err());
     open_and_write(&dirs, "third", "fresh");
-    let newer = dirs.dir_to_open("third");
     show_mark(&dirs, "locked");
 
-    fs::rename(&newer, dirs.cache_dir.join("moved away")).unwrap();
-    fs::rename(dirs.cache_dir.join("first"), &newer).unwrap();
-    let dirs = restarted(&dirs);
+    let dirs = follow_notice(&dirs, "first", "third");
 
     assert_eq!(open_and_read(&dirs, "third").as_deref(), Some("own"));
     assert_eq!(open_and_read(&dirs, "other").as_deref(), Some("other's"));
