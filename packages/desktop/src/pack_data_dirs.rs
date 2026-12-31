@@ -1299,15 +1299,17 @@ mod tests {
     let dirs = scratch("waited-for");
     open_and_write(&dirs, "first", "own");
     hide_mark(&dirs, "first");
-    let released = PackDataDirs::new(&dirs.cache_dir);
-    let release = std::thread::spawn(move || {
-      std::thread::sleep(Duration::from_millis(200));
-      show_mark(&released, "first");
-    });
-
     let dirs = PackDataDirs::new(&dirs.cache_dir);
-    dirs.wait_for_marks(200, Duration::from_millis(20));
-    release.join().unwrap();
+
+    std::thread::scope(|scope| {
+      scope.spawn(|| {
+        std::thread::sleep(Duration::from_millis(200));
+        // `show_mark` leaves the folder without a mark for a moment.
+        let _not_looked_at = dirs.lock();
+        show_mark(&dirs, "first");
+      });
+      dirs.wait_for_marks(200, Duration::from_millis(20));
+    });
 
     assert_eq!(
       dirs.known_marks().get("first").map(|m| m.pack_id.clone()),
