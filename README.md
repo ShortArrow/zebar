@@ -83,6 +83,10 @@ Zebar exposes various system information (referred to as "providers") which can 
 
 In some cases, updating to the latest Microsoft Webview2 version is needed ([standalone download](https://developer.microsoft.com/en-us/microsoft-edge/webview2/?form=MA13LH#download)). Run the "Evergreen Standalone Installer" as administrator.
 
+**Q: Why are my widgets blank?**
+
+Widgets load their files from a local asset server that Zebar runs on port 6124. If another program is using port 6124 when Zebar starts, the server may fail to start, leaving widgets blank. After the port is free, right-click the Zebar tray icon and choose "Empty cache & reload configs" to start the server again and relaunch the open widgets; Zebar does not need to be restarted.
+
 ## 🧩 Providers
 
 Through the `zebar` NPM package, Zebar exposes various system information via reactive "providers". Providers are a collection of functions and variables that can change over time.
