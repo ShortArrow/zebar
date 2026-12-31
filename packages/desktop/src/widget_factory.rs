@@ -713,10 +713,20 @@ impl WidgetFactory {
 
   /// Opens the startup presets that failed to open last time, e.g.
   /// because the webview could not be created while Zebar launched.
+  ///
+  /// A preset that has left the startup list since then is dropped, not
+  /// opened.
   pub async fn retry_failed_startup(&self) {
     let failed_configs =
       std::mem::take(&mut *self.failed_startup_configs.lock().await);
-    self.start_startup_configs(failed_configs).await;
+    let current_configs = self.app_settings.startup_configs().await;
+
+    self
+      .start_startup_configs(still_in_startup(
+        failed_configs,
+        &current_configs,
+      ))
+      .await;
   }
 
   async fn start_startup_configs(
@@ -1344,6 +1354,17 @@ where
   }
 
   failed
+}
+
+/// Returns the presets of `failed` that are in the startup list `current`.
+fn still_in_startup(
+  failed: Vec<StartupConfig>,
+  current: &[StartupConfig],
+) -> Vec<StartupConfig> {
+  failed
+    .into_iter()
+    .filter(|config| current.contains(config))
+    .collect()
 }
 
 #[cfg(test)]
@@ -1986,5 +2007,22 @@ mod tests {
     .await;
 
     assert_eq!(failed, vec![]);
+  }
+
+  #[test]
+  fn a_failed_startup_widget_is_retried_only_while_in_the_startup_list() {
+    let failed = vec![
+      startup_config("first", "bar"),
+      startup_config("removed", "bar"),
+    ];
+    let current = vec![
+      startup_config("other", "bar"),
+      startup_config("first", "bar"),
+    ];
+
+    assert_eq!(
+      still_in_startup(failed, &current),
+      vec![startup_config("first", "bar")]
+    );
   }
 }
