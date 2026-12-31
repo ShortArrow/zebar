@@ -332,7 +332,38 @@ impl WidgetFactory {
   }
 
   /// Opens widget from a resolved widget pack and widget name.
+  ///
+  /// A preset that opens is no longer retried by `retry_failed_startup`,
+  /// so that one the user opened by hand and closed stays closed.
   pub async fn start_widget_by_pack(
+    &self,
+    widget_pack: &WidgetPack,
+    widget_name: &str,
+    open_options: &WidgetOpenOptions,
+    is_preview: bool,
+  ) -> anyhow::Result<()> {
+    self
+      .open_widget_by_pack(
+        widget_pack,
+        widget_name,
+        open_options,
+        is_preview,
+      )
+      .await?;
+
+    if let WidgetOpenOptions::Preset(preset) = open_options {
+      forget_opened_preset(
+        &mut *self.failed_startup_configs.lock().await,
+        &widget_pack.id,
+        widget_name,
+        preset,
+      );
+    }
+
+    Ok(())
+  }
+
+  async fn open_widget_by_pack(
     &self,
     widget_pack: &WidgetPack,
     widget_name: &str,
@@ -1367,6 +1398,21 @@ fn still_in_startup(
     .collect()
 }
 
+/// Removes the preset `preset` of the widget `widget` in the pack `pack`
+/// from the startup presets that failed to open.
+fn forget_opened_preset(
+  failed: &mut Vec<StartupConfig>,
+  pack: &str,
+  widget: &str,
+  preset: &str,
+) {
+  failed.retain(|config| {
+    !(config.pack == pack
+      && config.widget == widget
+      && config.preset == preset)
+  });
+}
+
 #[cfg(test)]
 mod tests {
   use std::fs;
@@ -2024,5 +2070,33 @@ mod tests {
       still_in_startup(failed, &current),
       vec![startup_config("first", "bar")]
     );
+  }
+
+  #[test]
+  fn a_failed_startup_widget_that_was_opened_since_is_not_retried() {
+    let mut failed = vec![
+      startup_config("first", "bar"),
+      startup_config("first", "other"),
+      startup_config("second", "bar"),
+    ];
+
+    forget_opened_preset(&mut failed, "first", "bar", "default");
+
+    assert_eq!(
+      failed,
+      vec![
+        startup_config("first", "other"),
+        startup_config("second", "bar")
+      ]
+    );
+  }
+
+  #[test]
+  fn opening_another_preset_of_a_failed_startup_widget_keeps_the_retry() {
+    let mut failed = vec![startup_config("first", "bar")];
+
+    forget_opened_preset(&mut failed, "first", "bar", "wide");
+
+    assert_eq!(failed, vec![startup_config("first", "bar")]);
   }
 }
