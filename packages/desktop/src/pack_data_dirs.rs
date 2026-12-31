@@ -171,17 +171,6 @@ fn is_same_dir(a: &Path, b: &Path) -> bool {
   }
 }
 
-/// The folder a pack opens its data in, and how to put other data in its
-/// place by hand.
-#[derive(Clone, Debug, PartialEq)]
-pub struct DirToOpen {
-  pub path: PathBuf,
-
-  /// A free name for a folder whose mark does not count, once `path` is
-  /// moved away. The pack opens it if no other folder is the pack's then.
-  pub name_for_data: String,
-}
-
 impl PackDataDirs {
   pub fn new(cache_dir: &Path) -> Self {
     Self {
@@ -224,21 +213,6 @@ impl PackDataDirs {
     OpeningDir {
       path,
       _opening: self.opening.clone(),
-    }
-  }
-
-  /// Returns the folder the pack would open its data in.
-  pub fn dir_to_open(&self, pack_id: &str) -> DirToOpen {
-    let _changing = self.lock();
-    let dir_name = self.dir_name_to_open(pack_id);
-
-    let name_for_data = Self::names_of(pack_id)
-      .find(|name| is_one_name(name, &dir_name) || !self.exists(name))
-      .expect("a folder name that is free");
-
-    DirToOpen {
-      path: self.cache_dir.join(dir_name),
-      name_for_data,
     }
   }
 
@@ -1401,7 +1375,8 @@ mod tests {
     assert_eq!(open_and_read(&dirs, "clock").as_deref(), Some("own"));
   }
 
-  /// The way back that the pull request and the card tell.
+  /// What the steps in the README rest on: without its broken mark, a
+  /// folder is the one of the pack it is named after.
   #[test]
   fn data_beside_a_broken_mark_opens_after_the_steps_by_hand() {
     let dirs = scratch("broken-by-hand");
@@ -1419,65 +1394,6 @@ mod tests {
 
     assert_eq!(open_and_read(&dirs, "third").as_deref(), Some("own"));
     assert_eq!(open_and_read(&dirs, "first").as_deref(), Some("new pack"));
-  }
-
-  /// Does what the red notice says to do, and starts the app again.
-  fn follow_notice(
-    dirs: &PackDataDirs,
-    old_dir_name: &str,
-    new_id: &str,
-  ) -> PackDataDirs {
-    let opened = dirs.dir_to_open(new_id);
-    let old_dir = dirs.cache_dir.join(old_dir_name);
-
-    fs::rename(opened.path, dirs.cache_dir.join("moved away")).unwrap();
-    let target = dirs.cache_dir.join(opened.name_for_data);
-    assert!(!target.exists(), "{target:?}");
-    fs::rename(old_dir, target).unwrap();
-    restarted(dirs)
-  }
-
-  /// The steps of the red notice, when the pack opens a folder that still
-  /// has the name of the pack that was deleted under the new ID.
-  #[test]
-  fn data_opens_after_the_steps_of_the_notice_whatever_the_folder_is_called(
-  ) {
-    let dirs = scratch("notice-steps-old-name");
-    open_and_write(&dirs, "first", "own");
-    open_and_write(&dirs, "second", "deleted");
-    rename_pack_in_use(&dirs, "second", "third");
-    open_and_write(&dirs, "locked", "locked");
-    hide_mark(&dirs, "locked");
-    let dirs = PackDataDirs::new(&dirs.cache_dir);
-    assert!(rename_pack(&dirs, "first", "third").is_err());
-    show_mark(&dirs, "locked");
-
-    let dirs = follow_notice(&dirs, "first", "third");
-
-    assert_eq!(open_and_read(&dirs, "third").as_deref(), Some("own"));
-    assert_eq!(open_and_read(&dirs, "second"), None);
-  }
-
-  /// The steps of the red notice, when the pack's name is that of a folder
-  /// with another pack's data.
-  #[test]
-  fn data_given_the_name_of_the_folder_moved_away_opens_beside_another_packs(
-  ) {
-    let dirs = scratch("notice-steps");
-    open_and_write(&dirs, "first", "own");
-    open_and_write(&dirs, "third", "other's");
-    rename_pack_in_use(&dirs, "third", "other");
-    open_and_write(&dirs, "locked", "locked");
-    hide_mark(&dirs, "locked");
-    let dirs = PackDataDirs::new(&dirs.cache_dir);
-    assert!(rename_pack(&dirs, "first", "third").is_err());
-    open_and_write(&dirs, "third", "fresh");
-    show_mark(&dirs, "locked");
-
-    let dirs = follow_notice(&dirs, "first", "third");
-
-    assert_eq!(open_and_read(&dirs, "third").as_deref(), Some("own"));
-    assert_eq!(open_and_read(&dirs, "other").as_deref(), Some("other's"));
   }
 
   #[test]

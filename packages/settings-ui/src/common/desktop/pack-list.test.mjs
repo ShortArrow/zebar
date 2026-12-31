@@ -195,40 +195,38 @@ test('every page call that changes a pack hands its failure to a report', () => 
   assert.deepEqual(unreported, []);
 });
 
-test('data that stayed is told with where it is, and with steps for as long as the pack keeps its name', () => {
+test('data that stayed is told with where it is and where the steps to get it back are', () => {
   const notice = packDataStayedNotice({
     oldId: 'first',
     newId: 'third',
     oldDir: 'C:\\cache\\first',
     oldDirExists: true,
-    newDir: 'C:\\cache\\third',
-    nameForData: 'third',
   });
 
   assert.deepEqual(notice, {
     title:
       'The saved data of the pack renamed from first to third was not moved.',
     description:
-      'It is still in C:\\cache\\first. Only while the pack is still named third: to use the data, quit Zebar, move the folder C:\\cache\\third away and rename the first folder to third. If the pack has been renamed again, do not follow these steps.',
+      'The saved data is in C:\\cache\\first. Before making the copy that begins the steps, do not move or rename anything there. To recover it, follow "How do I get back a pack\'s saved data?" in the FAQ of Zebar\'s README.',
   });
 });
 
-test('the old folder is to get the name the app sends, which need not be the name of the pack or of the other folder', () => {
-  const notice = packDataStayedNotice({
+test('the question that the notice names is in the README', () => {
+  const { description } = packDataStayedNotice({
     oldId: 'first',
     newId: 'third',
     oldDir: 'C:\\cache\\first',
     oldDirExists: true,
-    newDir: 'C:\\cache\\second',
-    nameForData: 'third.own-1',
   });
-
-  assert.ok(
-    notice.description.includes(
-      'move the folder C:\\cache\\second away and rename the first folder to third.own-1.',
-    ),
-    notice.description,
+  const readme = readFileSync(
+    new URL('../../../../../README.md', import.meta.url),
+    'utf8',
   );
+  const faq = readme.split(/^## .*FAQ$/m)[1].split(/^## /m)[0];
+
+  const [, question] = description.match(/"(.+)"/);
+
+  assert.ok(faq.includes(`**Q: ${question}**`), question);
 });
 
 test('a move that failed with no old folder is told without a place, steps or a claim that data was there', () => {
@@ -237,8 +235,6 @@ test('a move that failed with no old folder is told without a place, steps or a 
     newId: 'third',
     oldDir: 'C:\\cache\\first',
     oldDirExists: false,
-    newDir: 'C:\\cache\\third',
-    nameForData: 'third',
   });
 
   assert.deepEqual(notice, {
