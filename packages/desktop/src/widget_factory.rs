@@ -1,6 +1,8 @@
 use std::{
   collections::HashMap,
-  fs, io,
+  fs,
+  future::Future,
+  io,
   path::{Path, PathBuf},
   sync::{
     atomic::{AtomicU32, Ordering},
@@ -954,7 +956,7 @@ impl WidgetFactory {
         .collect::<Vec<_>>()
     };
 
-    for widget_state in &changed_states {
+    launch_each(changed_states, |widget_state| async move {
       info!(
         "Relaunching widget {} from {} (#{}).",
         widget_state.name, widget_state.pack_id, widget_state.id
@@ -969,10 +971,9 @@ impl WidgetFactory {
           &widget_state.open_options,
           false,
         )
-        .await?;
-    }
-
-    Ok(())
+        .await
+    })
+    .await
   }
 
   /// Relaunches widgets with the given config paths.
@@ -1296,6 +1297,22 @@ impl WidgetFactory {
   pub async fn state_by_id(&self, widget_id: &str) -> Option<WidgetState> {
     self.widget_states.lock().await.get(widget_id).cloned()
   }
+}
+
+/// Runs `launch` for each item in order, and stops at the first failure.
+async fn launch_each<T, F, Fut>(
+  items: Vec<T>,
+  mut launch: F,
+) -> anyhow::Result<()>
+where
+  F: FnMut(T) -> Fut,
+  Fut: Future<Output = anyhow::Result<()>>,
+{
+  for item in items {
+    launch(item).await?;
+  }
+
+  Ok(())
 }
 
 #[cfg(test)]
