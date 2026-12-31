@@ -177,8 +177,8 @@ fn is_same_dir(a: &Path, b: &Path) -> bool {
 pub struct DirToOpen {
   pub path: PathBuf,
 
-  /// The name to give to a folder without a mark that counts, once `path`
-  /// is moved away, so that the pack opens it. No other folder has it.
+  /// A free name for a folder whose mark does not count, once `path` is
+  /// moved away. The pack opens it if no other folder is the pack's then.
   pub name_for_data: String,
 }
 
