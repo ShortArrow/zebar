@@ -207,7 +207,7 @@ test('data that stayed is told with where it is and where the steps to get it ba
     title:
       'The saved data of the pack renamed from first to third was not moved.',
     description:
-      'The saved data is in C:\\cache\\first. Before making the copy that begins the steps, do not move or rename anything there. To recover it, follow "How do I get back a pack\'s saved data?" in the FAQ of Zebar\'s README.',
+      'The saved data is most likely in C:\\cache\\first. Before making the copy that begins the steps, do not move or rename anything there. To recover it, follow "How do I get back a pack\'s saved data?" in the FAQ of the README of github.com/ShortArrow/zebar.',
   });
 });
 

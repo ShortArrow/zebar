@@ -130,11 +130,11 @@ export type PackDataStayed = {
 
 /**
  * Returns the words that tell a person that the saved data of a renamed
- * pack was not moved, where it is and where the steps to get it back are.
- * They are in the README, since the notice closes before a person could
- * follow them. When the old folder is not there, the words give neither a
- * place nor steps and do not say that data was there: the pack may never
- * have had any.
+ * pack was not moved, where it most likely is and where the steps to get
+ * it back are. They are in the README, since the notice closes before a
+ * person could follow them. When the old folder is not there, the words
+ * give neither a place nor steps and do not say that data was there: the
+ * pack may never have had any.
  */
 export function packDataStayedNotice(stayed: PackDataStayed): {
   title: string;
@@ -151,6 +151,6 @@ export function packDataStayedNotice(stayed: PackDataStayed): {
 
   return {
     title,
-    description: `The saved data is in ${stayed.oldDir}. Before making the copy that begins the steps, do not move or rename anything there. To recover it, follow "How do I get back a pack's saved data?" in the FAQ of Zebar's README.`,
+    description: `The saved data is most likely in ${stayed.oldDir}. Before making the copy that begins the steps, do not move or rename anything there. To recover it, follow "How do I get back a pack's saved data?" in the FAQ of the README of github.com/ShortArrow/zebar.`,
   };
 }
