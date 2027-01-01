@@ -23,7 +23,8 @@
     "build": "tsup src/index.ts --format esm --dts",
     "dev": "pnpm build --watch src",
     "dev:local": "pnpm dev",
-    "prepublishOnly": "pnpm build"
+    "prepublishOnly": "pnpm build",
+    "test": "node --test src/desktop/shell-events.test.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "2.0.2",

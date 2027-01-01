@@ -1,35 +1,10 @@
-import { listen, type Event } from '@tauri-apps/api/event';
+import { listen } from '@tauri-apps/api/event';
 import {
   desktopCommands,
   type ShellCommandOptions,
   type ShellExecOutput,
 } from './desktop-commands';
-
-interface ShellEmission {
-  pid: number;
-  event: ShellEvent;
-}
-
-type ShellEvent<T extends string | Uint8Array = string> =
-  | {
-      type: 'stdout';
-      data: T;
-    }
-  | {
-      type: 'stderr';
-      data: T;
-    }
-  | {
-      type: 'error';
-      data: string;
-    }
-  | {
-      type: 'terminated';
-      data: {
-        exitCode: number | null;
-        signal: number | null;
-      };
-    };
+import { spawnWithEvents, type ShellEmission } from './shell-events';
 
 /**
  * Executes a shell command and waits for completion.
@@ -86,56 +61,18 @@ export async function shellSpawn<
   args?: string | string[],
   options?: ShellCommandOptions,
 ): Promise<ShellProcess<TOutput>> {
-  const processId = await desktopCommands.shellSpawn(
-    program,
-    args,
-    options,
-  );
-
-  const stdoutCallbacks: ((data: TOutput) => void)[] = [];
-  const stderrCallbacks: ((data: TOutput) => void)[] = [];
-  const errorCallbacks: ((data: string) => void)[] = [];
-  const exitCallbacks: ((data: {
-    exitCode: number | null;
-    signal: number | null;
-  }) => void)[] = [];
-
-  const unlistenEvents = await listen(
-    'shell-emit',
-    (event: Event<ShellEmission>) => {
-      if (event.payload.pid === processId) {
-        const shellEvent = event.payload.event;
-
-        switch (shellEvent.type) {
-          case 'stdout':
-            stdoutCallbacks.forEach(callback =>
-              callback(shellEvent.data as TOutput),
-            );
-            break;
-          case 'stderr':
-            stderrCallbacks.forEach(callback =>
-              callback(shellEvent.data as TOutput),
-            );
-            break;
-          case 'error':
-            errorCallbacks.forEach(callback => callback(shellEvent.data));
-            break;
-          case 'terminated':
-            exitCallbacks.forEach(callback => callback(shellEvent.data));
-            unlistenEvents();
-            break;
-        }
-      }
-    },
+  const spawned = await spawnWithEvents<TOutput>(
+    callback =>
+      listen<ShellEmission>('shell-emit', event =>
+        callback(event.payload),
+      ),
+    () => desktopCommands.shellSpawn(program, args, options),
   );
 
   return {
-    processId,
-    onStdout: callback => stdoutCallbacks.push(callback),
-    onStderr: callback => stderrCallbacks.push(callback),
-    onExit: callback => exitCallbacks.push(callback),
-    kill: () => desktopCommands.shellKill(processId),
-    write: data => desktopCommands.shellWrite(processId, data),
+    ...spawned,
+    kill: () => desktopCommands.shellKill(spawned.processId),
+    write: data => desktopCommands.shellWrite(spawned.processId, data),
   };
 }
 
