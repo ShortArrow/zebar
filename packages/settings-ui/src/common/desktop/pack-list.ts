@@ -37,6 +37,32 @@ export function pagePathAfterUpdate(
     : `/packs/${updatedPack.id}`;
 }
 
+/** A pack shown on the page of `/packs/<pageId>`. */
+export type PackOnPage = { pageId: string; pack: WidgetPack };
+
+/**
+ * Returns the pack that the page `/packs/<pageId>` shows, given what it
+ * showed last.
+ *
+ * A saved rename changes the pack's ID in `packs` before the page moves to
+ * the path of the new ID. Until then the page keeps showing the pack,
+ * which is known by its folder: a rename does not change that.
+ */
+export function packOnPage(
+  packs: WidgetPack[] | undefined,
+  pageId: string,
+  last?: PackOnPage,
+): PackOnPage | undefined {
+  const shownDir =
+    last?.pageId === pageId ? last.pack.directoryPath : undefined;
+
+  const pack =
+    packs?.find(pack => pack.id === pageId) ??
+    packs?.find(pack => pack.directoryPath === shownDir);
+
+  return pack && { pageId, pack };
+}
+
 /** The fields of a pack that the pack form saves. */
 export type PackFields = {
   name: string;

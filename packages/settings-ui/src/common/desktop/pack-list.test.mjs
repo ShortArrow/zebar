@@ -6,6 +6,7 @@ import {
   PACK_DATA_STAYED_EVENT,
   packDataStayedNotice,
   packFieldsToSave,
+  packOnPage,
   pagePathAfterUpdate,
   reportingFailure,
   saveAndFollowRename,
@@ -103,6 +104,100 @@ test('a rename saved after the person opened another page does not move them', a
   await saving;
 
   assert.deepEqual(moves, []);
+});
+
+function packIn(directoryPath, id) {
+  return { ...pack(id, []), directoryPath };
+}
+
+test('a page shows the pack whose ID its path gives', () => {
+  const packs = [packIn('/a', 'first'), packIn('/b', 'second')];
+
+  assert.equal(packOnPage(packs, 'second').pack, packs[1]);
+  assert.equal(packOnPage(packs, 'third'), undefined);
+  assert.equal(packOnPage(undefined, 'first'), undefined);
+});
+
+test('between a rename and the move to the new path the page keeps its pack', () => {
+  const other = packIn('/b', 'other');
+  const renamed = packIn('/a', 'second');
+  const before = packOnPage([packIn('/a', 'first'), other], 'first');
+
+  const listChanged = packOnPage([renamed, other], 'first', before);
+  const listChangedAgain = packOnPage(
+    [renamed, other],
+    'first',
+    listChanged,
+  );
+  const pageMoved = packOnPage(
+    [renamed, other],
+    'second',
+    listChangedAgain,
+  );
+
+  assert.equal(listChanged.pack, renamed);
+  assert.equal(listChangedAgain.pack, renamed);
+  assert.equal(pageMoved.pack, renamed);
+});
+
+test('a new pack under the old name is shown before the renamed pack', () => {
+  const before = packOnPage([packIn('/a', 'first')], 'first');
+  const renamed = packIn('/a', 'second');
+  const created = packIn('/b', 'first');
+
+  assert.equal(
+    packOnPage([renamed, created], 'first', before).pack,
+    created,
+  );
+});
+
+test('a pack that was deleted is no longer on its page', () => {
+  const before = packOnPage([packIn('/a', 'first')], 'first');
+
+  assert.equal(
+    packOnPage([packIn('/b', 'other')], 'first', before),
+    undefined,
+  );
+});
+
+test('a path that gives no pack does not show the pack of the page before', () => {
+  const packs = [packIn('/a', 'first')];
+  const before = packOnPage(packs, 'first');
+
+  assert.equal(packOnPage(packs, 'missing', before), undefined);
+});
+
+test('the pack page and its form go by the pack and not by its ID', () => {
+  const source = file =>
+    readFileSync(
+      new URL(`../../user-packs/${file}`, import.meta.url),
+      'utf8',
+    );
+
+  // An ID changes with a rename: a page or form that goes by it starts
+  // anew and loses the focus.
+  assert.match(
+    source('WidgetPackPage.tsx'),
+    /last =>\s*packOnPage\(userPacks\.allPacks\(\), params\.packId, last\)/,
+  );
+  assert.doesNotMatch(
+    source('WidgetPackPage.tsx'),
+    /[!=]== params\.packId/,
+  );
+  assert.match(
+    source('WidgetPackForm.tsx'),
+    /\(\) => props\.pack\.directoryPath,\s*\(dir, prevDir\) => \{\s*if \(dir !== prevDir\)/,
+  );
+
+  // A keyed `Show` builds the form again on every change of the list.
+  assert.match(
+    source('WidgetPackPage.tsx'),
+    /<Show when=\{selectedPack\(\)\}>/,
+  );
+  assert.match(
+    source('WidgetPackPage.tsx'),
+    /const shownPackId = selectedPack\(\)\.id;/,
+  );
 });
 
 test('a save of the pack form sends the form fields and not the widgets the window loaded', () => {

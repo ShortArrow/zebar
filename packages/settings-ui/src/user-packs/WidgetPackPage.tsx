@@ -19,7 +19,9 @@ import { createMemo, Show } from 'solid-js';
 
 import { AppBreadcrumbs, CreateWidgetArgs, useUserPacks } from '~/common';
 import {
+  type PackOnPage,
   packFieldsToSave,
+  packOnPage,
   reportingFailure,
   saveAndFollowRename,
 } from '~/common/desktop/pack-list';
@@ -33,14 +35,16 @@ export function WidgetPackPage() {
   const location = useLocation();
   const userPacks = useUserPacks();
 
-  const selectedPack = createMemo(() =>
-    userPacks.allPacks()?.find(pack => pack.id === params.packId),
+  const shown = createMemo<PackOnPage | undefined>(last =>
+    packOnPage(userPacks.allPacks(), params.packId, last),
   );
+
+  const selectedPack = createMemo(() => shown()?.pack);
 
   const otherPackIds = createMemo(() =>
     (userPacks.allPacks() ?? [])
       .map(pack => pack.id)
-      .filter(id => id !== params.packId),
+      .filter(id => id !== selectedPack()?.id),
   );
 
   const isMarketplacePack = createMemo(
