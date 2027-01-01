@@ -133,8 +133,8 @@ export type PackDataStayed = {
  * pack was not moved, where it most likely is and where the steps to get
  * it back are. They are in the README, since the notice closes before a
  * person could follow them. When the old folder is not there, the words
- * give neither a place nor steps and do not say that data was there: the
- * pack may never have had any.
+ * give no place and do not say that data was there: the pack may never
+ * have had any.
  */
 export function packDataStayedNotice(stayed: PackDataStayed): {
   title: string;
@@ -145,7 +145,7 @@ export function packDataStayedNotice(stayed: PackDataStayed): {
   if (!stayed.oldDirExists) {
     return {
       title,
-      description: `There is no folder ${stayed.oldDir} to take it from. Zebar's log has the reason.`,
+      description: `There is no folder ${stayed.oldDir} to take the data from; Zebar's log has the reason. If the pack had saved data, follow "How do I get back a pack's saved data?" in the FAQ of the README of github.com/ShortArrow/zebar.`,
     };
   }
 
