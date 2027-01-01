@@ -58,12 +58,13 @@ export function WidgetPackForm(props: WidgetPackFormProps) {
     },
   );
 
-  // Update the form values when the pack is different.
+  // Update the form values when the pack is different. A renamed pack is
+  // the same pack: its ID changes and its folder does not.
   createEffect(
     on(
-      () => props.pack.id,
-      (id, prevId) => {
-        if (id !== prevId) {
+      () => props.pack.directoryPath,
+      (dir, prevDir) => {
+        if (dir !== prevDir) {
           form.unsetDirty();
           form.unsetTouched();
           form.setValue({
