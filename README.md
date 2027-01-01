@@ -87,6 +87,42 @@ In some cases, updating to the latest Microsoft Webview2 version is needed ([sta
 
 Widgets load their files from a local asset server that Zebar runs on port 6124. If another program is using port 6124 when Zebar starts, the server may fail to start, leaving widgets blank. After the port is free, right-click the Zebar tray icon and choose "Empty cache & reload configs" to start the server again and relaunch the open widgets; Zebar does not need to be restarted.
 
+**Q: How do I get back a pack's saved data?**
+
+Use this when a widget pack opens empty or shows other data, for example after a red notice says that the saved data of a renamed pack was not moved. Zebar keeps each pack's saved widget data in its own folder in `%APPDATA%\zebar\webview-cache`; `zebar-pack.json` in that folder says which pack it belongs to.
+
+The ID of a pack you made is its name. The ID of a marketplace pack, the built-in starter included, is the file name without `.json` in `%USERPROFILE%\.glzr\zebar\.marketplace`, for example glzr-io.starter. If Zebar is started with `--config-dir`, the `.marketplace` folder is in that directory instead.
+
+The paths in this entry are for Windows. On Linux, use `$XDG_DATA_HOME/zebar/webview-cache`, or `~/.local/share/zebar/webview-cache` if `XDG_DATA_HOME` is not set, and `~/.glzr/zebar/.marketplace`. Use the same steps. The steps were not run on Linux. Reading the source code of the web view library shows that macOS keeps widget data in its own storage, not in Zebar's `webview-cache` folder (`~/Library/Application Support/zebar/webview-cache`). These steps cannot bring data back there.
+
+0. First look at what the pack shows. If it already shows the wanted data, do nothing, even if a red notice is on screen.
+1. Quit Zebar and every other program that uses the folders. Copy the whole `%APPDATA%\zebar\webview-cache` folder to another place. Go on only if the copy finished without errors. This copy is never changed; every try takes its folder from this copy. For several packs that need recovery now, use the same one copy; for a pack that loses its data later, make a new copy.
+2. A broken `zebar-pack.json` means that the file is not readable as JSON or `packId` or `dirName` is not text. If you are not sure, treat it as broken; step 5 finds a pack that lost its data by that. Move every folder that belongs to this pack, and every folder with a broken `zebar-pack.json`, into a new, empty folder outside `webview-cache`. Use a new, empty folder for each try. A folder belongs to the pack in `packId` if its `zebar-pack.json` has a `dirName` that is the folder's present name, or if it is called `<ID>.own-N`. If the file is missing or its `dirName` does not fit, it belongs to the pack whose ID is the folder name, without `.own-N`. A folder with a broken `zebar-pack.json` is moved too: no pack opens it while it is broken, and leaving it would keep its name taken, so an older Zebar, which finds data by folder name only, would open that folder and not the recovered data.
+3. From the copy, copy one candidate folder into a new, empty folder outside `webview-cache`. There, delete `zebar-pack.json` in it, and rename it to the pack's present ID, or, if `webview-cache` still has a folder with that ID, to the first `<ID>.own-N` that `webview-cache` does not have. Only then move it into `webview-cache`. If you are asked whether to merge or replace, cancel: the name is taken. Try candidates in this order: the folder named by a red notice, if the copy has it; a folder whose `zebar-pack.json` has the pack's ID as `packId`; a folder with a broken `zebar-pack.json`; folders called `<an earlier name of the pack>.set-aside-N`; then the others.
+4. Start Zebar and open the pack's widget. If it does not show the wanted data, quit and repeat steps 2 to 4 with the next candidate. If no candidate shows the wanted data, quit and do steps 2 to 4 once more; in step 3, take the candidate that shows what the pack showed before from the folders that the first try for this pack moved out, not from the copy, even if its name there differs from its name in the copy, because it can hold data saved after the copy was made. Copy it, do not move it. If the pack was empty before, do only step 2 and leave it empty. Never put moved-out folders straight back into `webview-cache`: another pack's folder can have taken the name.
+5. Open every other pack's widget too. Step 2 can move out a folder with a broken mark that is another pack's only data. If a pack then lacks its data, recover it from the same copy. Keep the copy and the moved-out folders until every pack shows its data. The moved-out folders can also hold data that was saved after the rename. Before deleting them, quit Zebar and look there for anything that is missing: try such a folder as the candidate in steps 2 to 4, taking it from the moved-out folders, not from the copy. A pack shows the data of only one folder at a time, so keep the folder that step 2 moves out then, too. If this search finds nothing better, the folder that step 2 moved out at the start of this search is the one to copy back in step 4 (it holds the data the pack showed before the search).
+
+Never mix the contents of two folders. On Windows, packs whose IDs differ only in upper and lower case share one folder, so these steps change both. The other packs keep their data, except in the case named in step 5.
+
+After the recovery of a renamed pack, the original folder stays and still belongs to the pack's old name, so a new pack with that name opens the old data. To avoid that, once every pack shows its data, quit Zebar and move the folders that belong to the old name (step 2 says which) out of `webview-cache` only if no pack has that name now, not even one that differs only in upper and lower case, before making a pack with that name.
+
+The folder that a red notice names is the first candidate; the notice closes after about five seconds, and the other candidates cover the case that it was not noted down.
+
+**Q: How do I go back to an older Zebar without losing sight of saved data?**
+
+An older Zebar is one that does not write `zebar-pack.json`; it finds saved data by folder name only.
+
+1. Quit Zebar and every other program that uses the folders. Start the newer Zebar once and quit it again; at that start it gives folders their packs' IDs as names, but not every folder: one that is in use, whose name is taken, or that has no `zebar-pack.json` keeps its name; step 4 covers those. Starting it while it is already running renames no folders.
+2. Copy the whole `webview-cache` folder to another place, and go on only if the copy finished without errors.
+3. In `webview-cache`, not in the copy, delete the file `zebar-pack.json` in every folder, and do not start the newer Zebar again before going back. The older Zebar does not keep these files up to date, so after a later update they could lead the newer Zebar past what was saved on the older one.
+4. Go back, and open every pack's widget. If a pack is empty or shows other data, use the steps of the entry above with this copy, in the way the next paragraph says.
+
+An older Zebar opens only the folder called by the pack's ID. There, after the four steps above, move out only the folder with that name in step 2 of the entry above, and in step 3 of the entry above, in the new folder outside `webview-cache`, give the candidate that name, never `.own-N`, before moving it into `webview-cache`.
+
+Keep the copy until every pack shows its data. Without step 1, a renamed pack whose folder still has the old name opens empty, and a new pack under the old name opens its data.
+
+If a red notice appears in the older Zebar after going back, do the steps of the entry above from step 0, and make a new copy in step 1, because the copy made before going back lacks what was saved since then. The rules of the paragraph on the older Zebar apply. Do not follow the notice's own steps.
+
 ## 🧩 Providers
 
 Through the `zebar` NPM package, Zebar exposes various system information via reactive "providers". Providers are a collection of functions and variables that can change over time.

@@ -47,6 +47,7 @@ mod config_migration;
 mod ipc_acl_tests;
 mod marketplace_installer;
 mod monitor_state;
+mod pack_data_dirs;
 mod pack_set;
 mod providers;
 mod publish;
@@ -231,6 +232,8 @@ async fn start_app(app: &mut tauri::App, cli: Cli) -> anyhow::Result<()> {
   // Initialize `ProviderManager` in Tauri state.
   let (manager, emit_rx) = ProviderManager::new(app.handle());
   app.manage(manager.clone());
+
+  widget_factory.name_data_dirs_after_packs();
 
   // Open widgets based on CLI command.
   open_widgets_by_cli_command(cli, widget_factory.clone()).await?;

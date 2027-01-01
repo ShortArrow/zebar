@@ -126,17 +126,15 @@ export type PackDataStayed = {
   newId: string;
   oldDir: string;
   oldDirExists: boolean;
-  newDir: string;
 };
 
 /**
  * Returns the words that tell a person that the saved data of a renamed
- * pack was not moved, where it is and how to get it back. The steps hold
- * only while the pack keeps the name it was given: after another rename
- * they would put the data under a name the pack no longer has. When the
- * old folder is not there, the words give neither a place nor steps,
- * since following them would leave the pack without its folder, and do
- * not say that data was there: the pack may never have had any.
+ * pack was not moved, where it most likely is and where the steps to get
+ * it back are. They are in the README, since the notice closes before a
+ * person could follow them. When the old folder is not there, the words
+ * give no place and do not say that data was there: the pack may never
+ * have had any.
  */
 export function packDataStayedNotice(stayed: PackDataStayed): {
   title: string;
@@ -147,12 +145,12 @@ export function packDataStayedNotice(stayed: PackDataStayed): {
   if (!stayed.oldDirExists) {
     return {
       title,
-      description: `There is no folder ${stayed.oldDir} to take it from. Zebar's log has the reason.`,
+      description: `There is no folder ${stayed.oldDir} to take the data from; Zebar's log has the reason. If the pack had saved data, follow "How do I get back a pack's saved data?" in the FAQ of the README of github.com/ShortArrow/zebar.`,
     };
   }
 
   return {
     title,
-    description: `It is still in ${stayed.oldDir}. Only while the pack is still named ${stayed.newId}: to use the data, quit Zebar, move the folder ${stayed.newDir} away and rename the first folder to ${stayed.newId}. If the pack has been renamed again, do not follow these steps.`,
+    description: `The saved data is most likely in ${stayed.oldDir}. Before making the copy that begins the steps, do not move or rename anything there. To recover it, follow "How do I get back a pack's saved data?" in the FAQ of the README of github.com/ShortArrow/zebar.`,
   };
 }
