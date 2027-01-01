@@ -314,13 +314,28 @@ pub async fn shell_spawn(
     .map_err(|err| err.to_string())
 }
 
+/// Process ID that a widget gave under either of its two names.
+///
+/// The client library sends `processId`. Widgets that call the app
+/// directly send `pid`, which used to be the only name that worked.
+fn given_process_id(
+  process_id: Option<shell_util::ProcessId>,
+  pid: Option<shell_util::ProcessId>,
+) -> Result<shell_util::ProcessId, String> {
+  process_id
+    .or(pid)
+    .ok_or_else(|| "Missing argument `processId`.".to_string())
+}
+
 #[tauri::command]
 pub async fn shell_write(
-  process_id: shell_util::ProcessId,
+  process_id: Option<shell_util::ProcessId>,
+  pid: Option<shell_util::ProcessId>,
   buffer: shell_util::Buffer,
   window: Window,
   shell_state: State<'_, ShellState>,
 ) -> anyhow::Result<(), String> {
+  let process_id = given_process_id(process_id, pid)?;
   shell_state
     .write(window.label(), process_id, buffer)
     .await
@@ -329,12 +344,26 @@ pub async fn shell_write(
 
 #[tauri::command]
 pub async fn shell_kill(
-  process_id: shell_util::ProcessId,
+  process_id: Option<shell_util::ProcessId>,
+  pid: Option<shell_util::ProcessId>,
   window: Window,
   shell_state: State<'_, ShellState>,
 ) -> anyhow::Result<(), String> {
+  let process_id = given_process_id(process_id, pid)?;
   shell_state
     .kill(window.label(), process_id)
     .await
     .map_err(|err| err.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+  use super::given_process_id;
+
+  #[test]
+  fn a_process_id_is_taken_under_either_name() {
+    assert_eq!(given_process_id(Some(7), None), Ok(7));
+    assert_eq!(given_process_id(None, Some(7)), Ok(7));
+    assert!(given_process_id(None, None).is_err());
+  }
 }
