@@ -214,3 +214,76 @@ fn command_list_matches_the_registered_handlers() {
 
   assert_eq!(sorted(&registered), sorted(APP_COMMANDS));
 }
+
+/// Names of the arguments that the client library sends with `command`.
+fn sent_arguments(command: &str) -> Vec<String> {
+  let client =
+    include_str!("../../client-api/src/desktop/desktop-commands.ts");
+  let call = regex::Regex::new(&format!(
+    r"'{command}'(?:,\s*(?:\{{([^}}]*)\}}|args))?,?\s*\)"
+  ))
+  .unwrap();
+
+  let arguments = call
+    .captures(client)
+    .unwrap_or_else(|| panic!("{command} is not called by the client."))
+    .get(1)
+    .map_or("", |arguments| arguments.as_str());
+
+  argument_names(arguments)
+}
+
+/// Names of the arguments that the handler of `command` takes from the
+/// page, as the page has to spell them.
+fn taken_arguments(command: &str) -> Vec<String> {
+  let handlers = include_str!("commands.rs");
+  let signature =
+    regex::Regex::new(&format!(r"fn {command}\(([^)]*)\)")).unwrap();
+
+  let parameters = signature
+    .captures(handlers)
+    .unwrap_or_else(|| panic!("{command} has no handler."))[1]
+    .lines()
+    .filter(|line| !line.contains("State<") && !line.contains(": Window"))
+    .collect::<String>();
+
+  argument_names(&parameters)
+}
+
+/// The name before the `:` of each comma-separated item, in camel case
+/// and sorted.
+fn argument_names(items: &str) -> Vec<String> {
+  let underscore = regex::Regex::new("_([a-z])").unwrap();
+
+  let mut names: Vec<String> = items
+    .split(',')
+    .map(|item| item.split(':').next().unwrap_or_default().trim())
+    .filter(|name| !name.is_empty())
+    .map(|name| {
+      underscore
+        .replace_all(name, |found: &regex::Captures| {
+          found[1].to_uppercase()
+        })
+        .into_owned()
+    })
+    .collect();
+
+  names.sort_unstable();
+  names
+}
+
+#[test]
+fn widget_commands_take_the_arguments_the_client_library_sends() {
+  for command in WIDGET_COMMANDS {
+    // The client hands its own arguments on as one object.
+    if *command == "listen_provider" {
+      continue;
+    }
+
+    assert_eq!(
+      sent_arguments(command),
+      taken_arguments(command),
+      "{command}"
+    );
+  }
+}

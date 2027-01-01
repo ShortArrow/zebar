@@ -316,19 +316,25 @@ pub async fn shell_spawn(
 
 #[tauri::command]
 pub async fn shell_write(
-  pid: shell_util::ProcessId,
+  process_id: shell_util::ProcessId,
   buffer: shell_util::Buffer,
+  window: Window,
   shell_state: State<'_, ShellState>,
 ) -> anyhow::Result<(), String> {
   shell_state
-    .write(pid, buffer)
+    .write(window.label(), process_id, buffer)
+    .await
     .map_err(|err| err.to_string())
 }
 
 #[tauri::command]
 pub async fn shell_kill(
-  pid: shell_util::ProcessId,
+  process_id: shell_util::ProcessId,
+  window: Window,
   shell_state: State<'_, ShellState>,
 ) -> anyhow::Result<(), String> {
-  shell_state.kill(pid).map_err(|err| err.to_string())
+  shell_state
+    .kill(window.label(), process_id)
+    .await
+    .map_err(|err| err.to_string())
 }
