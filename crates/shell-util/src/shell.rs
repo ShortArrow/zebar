@@ -4,7 +4,6 @@ use std::os::unix::process::ExitStatusExt;
 use std::os::windows::process::CommandExt;
 use std::{
   ffi::OsStr,
-  io::Write,
   process::{Command, Stdio},
   sync::{Arc, RwLock},
   thread::spawn,
@@ -106,19 +105,24 @@ pub enum ChildProcessEvent {
 #[derive(Debug)]
 pub struct ChildProcess {
   inner: Arc<SharedChild>,
-  stdin_writer: PipeWriter,
+  stdin_writer: Option<PipeWriter>,
   rx: mpsc::Receiver<ChildProcessEvent>,
 }
 
 impl ChildProcess {
-  /// Writes to the child process' stdin.
-  pub fn write(&mut self, buffer: &[u8]) -> crate::Result<()> {
-    self.stdin_writer.write_all(buffer)?;
-    Ok(())
+  /// Takes the writer of the child process' stdin. Returns `None` if it
+  /// has been taken already.
+  ///
+  /// A write blocks while the child process does not read its stdin.
+  /// Dropping the writer closes the stdin.
+  pub fn take_stdin(&mut self) -> Option<PipeWriter> {
+    self.stdin_writer.take()
   }
 
   /// Sends a kill signal to the child process.
-  pub fn kill(self) -> crate::Result<()> {
+  ///
+  /// Its remaining output and its termination still arrive as events.
+  pub fn kill(&self) -> crate::Result<()> {
     self.inner.kill()?;
     Ok(())
   }
@@ -343,7 +347,7 @@ impl Shell {
 
     Ok(ChildProcess {
       inner: child,
-      stdin_writer,
+      stdin_writer: Some(stdin_writer),
       rx,
     })
   }
