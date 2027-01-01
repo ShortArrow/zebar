@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::{bail, Context};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 use shell_util::{
   Buffer, ChildProcess, ChildProcessEvent, CommandOptions, ProcessId,
   Shell, ShellExecOutput,
@@ -155,7 +155,25 @@ fn spawn_stdin_writer(
 #[serde(rename_all = "camelCase")]
 pub struct ShellEmission {
   pid: ProcessId,
+  #[serde(serialize_with = "serialize_event")]
   event: ChildProcessEvent,
+}
+
+/// Serializes an event, with the exit code of a terminated process also
+/// under `exitCode`. The client library declares that name, while `code`
+/// is the one that has been sent so far.
+fn serialize_event<S: Serializer>(
+  event: &ChildProcessEvent,
+  serializer: S,
+) -> Result<S::Ok, S::Error> {
+  let mut sent =
+    serde_json::to_value(event).map_err(serde::ser::Error::custom)?;
+
+  if let ChildProcessEvent::Terminated(status) = event {
+    sent["data"]["exitCode"] = status.code.into();
+  }
+
+  sent.serialize(serializer)
 }
 
 /// Arguments for a shell command.
@@ -556,5 +574,35 @@ mod tests {
     drop(kill_rx);
 
     assert!(processes.kill("timer", PID).is_ok());
+  }
+
+  #[test]
+  fn the_exit_code_is_told_under_both_names() {
+    let emission = ShellEmission {
+      pid: 1,
+      event: ChildProcessEvent::Terminated(shell_util::ExitStatus {
+        code: Some(3),
+        success: false,
+        signal: None,
+      }),
+    };
+
+    let sent = serde_json::to_value(&emission).unwrap();
+
+    assert_eq!(
+      sent,
+      serde_json::json!({
+        "pid": 1,
+        "event": {
+          "type": "terminated",
+          "data": {
+            "exitCode": 3,
+            "code": 3,
+            "success": false,
+            "signal": null,
+          },
+        },
+      })
+    );
   }
 }
