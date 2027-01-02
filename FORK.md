@@ -4,7 +4,7 @@ This is ShortArrow's fork of [glzr-io/zebar](https://github.com/glzr-io/zebar).
 
 ## What the fork is for
 
-The fork works towards these four aims. #24 serves aims 1 and 3, and #23 serves aim 4.
+The fork works towards these four aims. #24 serves aim 3, and #23 serves aim 4.
 
 1. When the desktop's own UI or another program's UI freezes, Zebar is not dragged along.
 2. Zebar itself does not become busy.
@@ -24,7 +24,7 @@ Upstream main is merged into this fork's main with a merge commit (no rebase, no
 ## Differences from upstream on main
 
 - [#4](https://github.com/ShortArrow/zebar/pull/4): most npm packages with published advisories are updated.
-- [#5](https://github.com/ShortArrow/zebar/pull/5): Rust crates with published advisories are updated.
+- [#5](https://github.com/ShortArrow/zebar/pull/5): most Rust crates with published advisories are updated.
 - [#7](https://github.com/ShortArrow/zebar/pull/7): Zebar is built on a newer Tauri, which closes a published advisory; widgets and the settings window may call only the app commands on a fixed list.
 - [#8](https://github.com/ShortArrow/zebar/pull/8): the examples in the shell-util documentation compile. Documentation only.
 - [#9](https://github.com/ShortArrow/zebar/pull/9): creating a pack or widget does not write into an existing folder.
@@ -34,7 +34,7 @@ Upstream main is merged into this fork's main with a merge commit (no rebase, no
 - [#17](https://github.com/ShortArrow/zebar/pull/17): the browser data folders of packs are named after the packs when Zebar starts, where those names are free; the README says how to go back to an older Zebar.
 - [#15](https://github.com/ShortArrow/zebar/pull/15): reloading the configs starts the asset server again after a taken port stopped it.
 - [#16](https://github.com/ShortArrow/zebar/pull/16): a widget that fails to relaunch does not take the others with it.
-- [#19](https://github.com/ShortArrow/zebar/pull/19): the library's functions for sending input to a started command and for stopping it work.
+- [#19](https://github.com/ShortArrow/zebar/pull/19): the library's functions for sending input to a started command and for stopping it work; a widget can control only the commands its own pack has started.
 - [#20](https://github.com/ShortArrow/zebar/pull/20): widgets get the exit code of the commands they start, and, when built with this repository's library, the first output too.
 - [#21](https://github.com/ShortArrow/zebar/pull/21): programs started by widgets do not keep the asset server's port.
 - [#23](https://github.com/ShortArrow/zebar/pull/23): when the main thread panics, Zebar ends instead of staying frozen, and errors.log says where.
