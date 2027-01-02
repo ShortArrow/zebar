@@ -308,6 +308,67 @@ mod tests {
     false
   }
 
+  /// Whether `port` can be used again soon after its server is gone.
+  async fn is_released(port: u16) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+      if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+        return true;
+      }
+      sleep(Duration::from_millis(100)).await;
+    }
+    false
+  }
+
+  /// Starts a server with an open connection, runs `meanwhile`, then ends
+  /// the server. Returns its port, the other end of the connection, which
+  /// is still open, and the result of `meanwhile`.
+  async fn end_server_after<T>(
+    meanwhile: impl FnOnce() -> T,
+  ) -> (u16, TcpStream, T) {
+    let port = free_port();
+    let server = AssetServer::new(port);
+    server.ensure_running().await.unwrap();
+    assert!(accepts_connections(port).await);
+    let connection =
+      TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    sleep(Duration::from_millis(300)).await;
+
+    let result = meanwhile();
+
+    server.task.lock().await.as_ref().unwrap().abort();
+    wait_until_stopped(&server).await;
+
+    (port, connection, result)
+  }
+
+  #[tokio::test(flavor = "multi_thread")]
+  async fn the_port_is_free_once_the_server_has_ended() {
+    let (port, _connection, ()) = end_server_after(|| {}).await;
+
+    assert!(is_released(port).await);
+  }
+
+  #[cfg(windows)]
+  #[tokio::test(flavor = "multi_thread")]
+  async fn a_program_that_still_runs_does_not_hold_the_port() {
+    let (port, _connection, mut program) = end_server_after(|| {
+      std::process::Command::new("ping")
+        .args(["-n", "20", "127.0.0.1"])
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap()
+    })
+    .await;
+
+    let is_released = is_released(port).await;
+    let still_runs = program.try_wait().unwrap().is_none();
+    program.kill().unwrap();
+
+    assert!(still_runs);
+    assert!(is_released);
+  }
+
   async fn wait_until_stopped(server: &AssetServer) {
     for _ in 0..50 {
       let stopped = server
