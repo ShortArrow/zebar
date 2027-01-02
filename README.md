@@ -1,3 +1,5 @@
+This is ShortArrow's fork of [glzr-io/zebar](https://github.com/glzr-io/zebar), and its policy is in [FORK.md](FORK.md).
+
 <div align="center">
 
   <br>
