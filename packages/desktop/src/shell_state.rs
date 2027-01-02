@@ -45,6 +45,16 @@ pub struct ProcessHandle {
   stops_with: Option<String>,
 }
 
+impl ProcessHandle {
+  /// Terminates the process. A failure is only logged, since a widget that
+  /// stops a process does not expect one.
+  fn stop(&self, pid: ProcessId) {
+    if let Err(err) = self.killer.kill() {
+      warn!("Failed to stop process {pid}: {err}");
+    }
+  }
+}
+
 /// The running processes that widgets have started.
 #[derive(Debug, Default)]
 struct StartedProcesses(HashMap<ProcessId, ProcessHandle>);
@@ -93,7 +103,7 @@ impl StartedProcesses {
     self.check_owner(pack_id, pid)?;
 
     if let Some(handle) = self.0.remove(&pid) {
-      handle.killer.kill()?;
+      handle.stop(pid);
     }
 
     Ok(())
@@ -116,10 +126,7 @@ impl StartedProcesses {
         return true;
       }
 
-      if let Err(err) = handle.killer.kill() {
-        warn!("Failed to stop process {pid} with its widget: {err}");
-      }
-
+      handle.stop(*pid);
       false
     });
   }
@@ -128,7 +135,7 @@ impl StartedProcesses {
 /// Runs `stop` each time a widget has closed, until the app no longer
 /// tells of closes.
 ///
-/// Closes that come faster than they are read are told as one.
+/// A lost notice still counts, so `stop` has to look up what has closed.
 async fn on_widgets_closed<F: Future<Output = ()>>(
   mut close_rx: broadcast::Receiver<String>,
   stop: impl Fn() -> F,
