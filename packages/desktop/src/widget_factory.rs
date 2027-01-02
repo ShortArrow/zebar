@@ -27,7 +27,7 @@ use crate::common::macos::WindowExtMacOs;
 #[cfg(target_os = "windows")]
 use crate::common::windows::{remove_app_bar, WindowExtWindows};
 use crate::{
-  app_settings::AppSettings,
+  app_settings::{AppSettings, StartupConfig},
   asset_server::create_init_url,
   common::PathExt,
   monitor_state::{Monitor, MonitorState},
@@ -705,19 +705,12 @@ impl WidgetFactory {
         .start_widget_by_id(
           &startup_config.pack,
           &startup_config.widget,
-          &WidgetOpenOptions::Preset(startup_config.preset),
+          &WidgetOpenOptions::Preset(startup_config.preset.clone()),
           false,
         )
         .await
       {
-        tracing::error!(
-          "{}",
-          startup_failure(
-            &startup_config.pack,
-            &startup_config.widget,
-            &err
-          )
-        );
+        tracing::error!("{}", startup_failure(&startup_config, &err));
       }
     }
 
@@ -1304,12 +1297,17 @@ impl WidgetFactory {
 
 /// Returns the error to log for a widget that failed to open on startup.
 fn startup_failure(
-  pack_id: &str,
-  widget_name: &str,
+  startup_config: &StartupConfig,
   err: &anyhow::Error,
 ) -> String {
+  let StartupConfig {
+    pack,
+    widget,
+    preset,
+  } = startup_config;
+
   format!(
-    "Failed to start widget '{widget_name}' of pack '{pack_id}' on startup: {err:?}"
+    "Failed to start widget '{widget}' of pack '{pack}' with preset '{preset}' on startup: {err:?}"
   )
 }
 
@@ -1457,11 +1455,20 @@ mod tests {
   #[test]
   fn widgets_that_fail_alike_on_startup_have_errors_of_their_own() {
     let err = anyhow::anyhow!("no window");
-    let clock = startup_failure("bar", "clock", &err);
+    let failure = |pack: &str, widget: &str, preset: &str| {
+      let startup_config = StartupConfig {
+        pack: pack.into(),
+        widget: widget.into(),
+        preset: preset.into(),
+      };
+      startup_failure(&startup_config, &err)
+    };
+    let clock = failure("bar", "clock", "left");
 
     assert!(clock.contains("no window"), "{clock}");
-    assert_ne!(clock, startup_failure("bar", "volume", &err));
-    assert_ne!(clock, startup_failure("dock", "clock", &err));
+    assert_ne!(clock, failure("dock", "clock", "left"));
+    assert_ne!(clock, failure("bar", "volume", "left"));
+    assert_ne!(clock, failure("bar", "clock", "right"));
   }
 
   #[test]
