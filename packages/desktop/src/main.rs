@@ -134,16 +134,23 @@ async fn main() -> anyhow::Result<()> {
     ])
     .build(tauri::generate_context!())?;
 
-  app.run(|_app, event| {
-    if let RunEvent::ExitRequested { .. } = &event {
+  app.run(|app, event| match &event {
+    RunEvent::ExitRequested { .. } => {
       // Deallocate any appbars on Windows.
       #[cfg(target_os = "windows")]
       {
-        for (_, window) in _app.webview_windows() {
+        for (_, window) in app.webview_windows() {
           let _ = window.as_ref().window().deallocate_app_bar();
         }
       }
     }
+    // The process ends right after this, without dropping the state.
+    RunEvent::Exit => {
+      if let Some(shell_state) = app.try_state::<ShellState>() {
+        shell_state.stop_with_app();
+      }
+    }
+    _ => {}
   });
 
   Ok(())
@@ -225,7 +232,9 @@ async fn start_app(app: &mut tauri::App, cli: Cli) -> anyhow::Result<()> {
     app.asset_protocol_scope().allow_directory(dir, true)?;
   }
 
-  app.manage(ShellState::new(app.handle(), widget_factory.clone()));
+  let shell_state = ShellState::new(app.handle(), widget_factory.clone());
+  shell_state.watch_widget_closes();
+  app.manage(shell_state);
   app.handle().plugin(tauri_plugin_dialog::init())?;
   app.handle().plugin(tauri_plugin_shell::init())?;
 

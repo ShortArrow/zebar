@@ -145,7 +145,7 @@ function shellExec<TOutput extends string | Uint8Array = string>(
 function shellSpawn(
   program: string,
   args: string | string[] = [],
-  options: ShellCommandOptions = {},
+  options: ShellSpawnOptions = {},
 ): Promise<number> {
   return invoke<number>('shell_spawn', { program, args, options });
 }
@@ -184,6 +184,20 @@ export interface ShellCommandOptions {
    * (`Uint8Array`).
    */
   encoding?: ShellOutputEncoding;
+}
+
+export interface ShellSpawnOptions extends ShellCommandOptions {
+  /**
+   * Whether to stop the process when the widget closes, which also
+   * happens when Zebar reloads its widgets, and when Zebar exits.
+   *
+   * Set this for a helper that only serves the widget. Leave it out for an
+   * app that the widget opens for the user. Processes that the command
+   * itself starts are not stopped.
+   *
+   * Defaults to `false`.
+   */
+  stopWithWidget?: boolean;
 }
 
 export type ShellOutputEncoding =

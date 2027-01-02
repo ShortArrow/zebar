@@ -1,5 +1,6 @@
 use std::{
-  collections::HashMap,
+  collections::{HashMap, HashSet},
+  future::Future,
   io::Write,
   sync::{Arc, Mutex},
 };
@@ -11,9 +12,27 @@ use shell_util::{
   ProcessId, Shell, ShellExecOutput,
 };
 use tauri::{AppHandle, Emitter};
-use tokio::sync::mpsc;
+use tokio::sync::{
+  broadcast::{self, error::RecvError},
+  mpsc,
+};
+use tracing::warn;
 
 use crate::widget_factory::{WidgetFactory, WidgetState};
+
+/// Options of a command that a widget starts.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SpawnOptions {
+  #[serde(flatten)]
+  command: CommandOptions,
+
+  /// Whether the process is stopped when the widget or the app closes.
+  ///
+  /// Only the widget can tell a helper, which is of no use without it,
+  /// from an app that it opens for the user. Processes run on by default.
+  stop_with_widget: bool,
+}
 
 /// Handle for managing a spawned child process.
 #[derive(Debug)]
@@ -22,6 +41,8 @@ pub struct ProcessHandle {
   pack_id: String,
   write_tx: mpsc::UnboundedSender<Buffer>,
   killer: ChildKiller,
+  /// ID of the widget whose close stops the process, if any.
+  stops_with: Option<String>,
 }
 
 /// The running processes that widgets have started.
@@ -77,6 +98,60 @@ impl StartedProcesses {
 
     Ok(())
   }
+
+  /// IDs of the widgets whose close stops a process.
+  fn awaited_widgets(&self) -> HashSet<String> {
+    self
+      .0
+      .values()
+      .filter_map(|handle| handle.stops_with.clone())
+      .collect()
+  }
+
+  /// Terminates the processes that stop with a widget for which
+  /// `is_closed` returns `true`.
+  fn stop_with_widgets(&mut self, is_closed: impl Fn(&str) -> bool) {
+    self.0.retain(|pid, handle| {
+      if !handle.stops_with.as_deref().is_some_and(&is_closed) {
+        return true;
+      }
+
+      if let Err(err) = handle.killer.kill() {
+        warn!("Failed to stop process {pid} with its widget: {err}");
+      }
+
+      false
+    });
+  }
+}
+
+/// Runs `stop` each time a widget has closed, until the app no longer
+/// tells of closes.
+///
+/// Closes that come faster than they are read are told as one.
+async fn on_widgets_closed<F: Future<Output = ()>>(
+  mut close_rx: broadcast::Receiver<String>,
+  stop: impl Fn() -> F,
+) {
+  while !matches!(close_rx.recv().await, Err(RecvError::Closed)) {
+    stop().await;
+  }
+}
+
+/// Terminates the processes that stop with a widget that is not among
+/// the `open_widgets`.
+async fn stop_with_closed_widgets<T>(
+  children: &Mutex<StartedProcesses>,
+  open_widgets: impl Future<Output = HashMap<String, T>>,
+) {
+  // Read before the open widgets, so that a widget that opens in between
+  // does not count as closed.
+  let awaited = children.lock().unwrap().awaited_widgets();
+  let open = open_widgets.await;
+
+  children.lock().unwrap().stop_with_widgets(|widget_id| {
+    awaited.contains(widget_id) && !open.contains_key(widget_id)
+  });
 }
 
 /// Hands the events of `child` to `emit`, and passes on what widgets write
@@ -212,6 +287,27 @@ impl ShellState {
     }
   }
 
+  /// Starts to terminate processes that stop with their widget when it
+  /// closes.
+  pub fn watch_widget_closes(&self) {
+    let children = self.children.clone();
+    let widget_factory = self.widget_factory.clone();
+    let close_rx = widget_factory.close_tx.subscribe();
+
+    tokio::spawn(async move {
+      on_widgets_closed(close_rx, || {
+        stop_with_closed_widgets(&children, widget_factory.states())
+      })
+      .await;
+    });
+  }
+
+  /// Terminates the processes that stop with their widget, whether it is
+  /// open or not. For when the app exits.
+  pub fn stop_with_app(&self) {
+    self.children.lock().unwrap().stop_with_widgets(|_| true);
+  }
+
   /// Executes a command as a child process.
   ///
   /// Validates widget's shell privileges before executing the command.
@@ -240,15 +336,16 @@ impl ShellState {
     widget_id: &str,
     program: &str,
     args: ShellCommandArgs,
-    options: &CommandOptions,
+    options: &SpawnOptions,
   ) -> anyhow::Result<ProcessId> {
     let widget = self.widget(widget_id).await?;
     Self::check_shell_privilege(&widget, program, args.clone())?;
 
     let args_vec: Vec<String> = args.into();
-    let child = Shell::spawn(program, &args_vec, options)?;
+    let child = Shell::spawn(program, &args_vec, &options.command)?;
     let app_handle = self.app_handle.clone();
     let widget_id = widget_id.to_string();
+    let stops_with = options.stop_with_widget.then(|| widget_id.clone());
     let pid = child.pid();
 
     let killer = child.killer();
@@ -269,8 +366,13 @@ impl ShellState {
         pack_id: widget.pack_id,
         write_tx,
         killer,
+        stops_with,
       },
     );
+
+    // The widget may have closed while the process was started.
+    stop_with_closed_widgets(&self.children, self.widget_factory.states())
+      .await;
 
     Ok(pid)
   }
@@ -356,16 +458,6 @@ impl ShellState {
   }
 }
 
-impl Drop for ShellState {
-  fn drop(&mut self) {
-    let mut children = self.children.lock().unwrap();
-
-    for (_, child) in children.0.drain() {
-      let _ = child.killer.kill();
-    }
-  }
-}
-
 #[cfg(test)]
 mod tests {
   use std::time::{Duration, Instant};
@@ -419,20 +511,33 @@ mod tests {
     mpsc::UnboundedReceiver<Buffer>,
     ChildProcess,
   ) {
+    let mut processes = StartedProcesses::default();
+    let (write_rx, child) = start_in(&mut processes, PID, None);
+
+    (processes, write_rx, child)
+  }
+
+  /// Adds a process that a widget of the pack `timer` started, and that
+  /// stops with the widget `stops_with`.
+  fn start_in(
+    processes: &mut StartedProcesses,
+    pid: ProcessId,
+    stops_with: Option<&str>,
+  ) -> (mpsc::UnboundedReceiver<Buffer>, ChildProcess) {
     let (write_tx, write_rx) = mpsc::unbounded_channel();
     let child = start_long_command();
-    let mut processes = StartedProcesses::default();
 
     processes.0.insert(
-      PID,
+      pid,
       ProcessHandle {
         pack_id: "timer".into(),
         write_tx,
         killer: child.killer(),
+        stops_with: stops_with.map(Into::into),
       },
     );
 
-    (processes, write_rx, child)
+    (write_rx, child)
   }
 
   fn text(text: &str) -> Buffer {
@@ -601,6 +706,119 @@ mod tests {
     child.kill().unwrap();
     drop(child);
     assert!(processes.kill("timer", PID).is_ok());
+  }
+
+  #[test]
+  fn a_helper_stops_with_its_widget_and_nothing_else_does() {
+    let mut processes = StartedProcesses::default();
+    let (_rx, mut helper) = start_in(&mut processes, 1, Some("widget-1"));
+    let (_rx, mut app) = start_in(&mut processes, 2, None);
+    let (_rx, mut other) = start_in(&mut processes, 3, Some("widget-2"));
+
+    processes.stop_with_widgets(|widget_id| widget_id == "widget-1");
+
+    assert!(is_stopped(&mut helper));
+    assert!(is_running(&mut app));
+    assert!(is_running(&mut other));
+    assert_eq!(processes.awaited_widgets(), ["widget-2".into()].into());
+
+    other.kill().unwrap();
+    app.kill().unwrap();
+  }
+
+  #[test]
+  fn helpers_stop_with_the_app_and_apps_run_on() {
+    let mut processes = StartedProcesses::default();
+    let (_rx, mut helper) = start_in(&mut processes, 1, Some("widget-1"));
+    let (_rx, mut other) = start_in(&mut processes, 2, Some("widget-2"));
+    let (_rx, mut app) = start_in(&mut processes, 3, None);
+
+    processes.stop_with_widgets(|_| true);
+
+    assert!(is_stopped(&mut helper));
+    assert!(is_stopped(&mut other));
+    assert!(is_running(&mut app));
+
+    app.kill().unwrap();
+  }
+
+  #[tokio::test]
+  async fn only_helpers_of_closed_widgets_are_stopped() {
+    let children = Mutex::new(StartedProcesses::default());
+    let start = |pid, widget_id| {
+      start_in(&mut children.lock().unwrap(), pid, Some(widget_id)).1
+    };
+    let mut closed = start(1, "widget-1");
+    let mut open = start(2, "widget-2");
+    let mut opened_meanwhile = None;
+
+    stop_with_closed_widgets(&children, async {
+      let open = HashMap::from([("widget-2".to_string(), ())]);
+      opened_meanwhile = Some(start(3, "widget-3"));
+      open
+    })
+    .await;
+
+    assert!(is_stopped(&mut closed));
+    assert!(is_running(&mut open));
+    assert!(is_running(opened_meanwhile.as_mut().unwrap()));
+
+    children.lock().unwrap().stop_with_widgets(|_| true);
+  }
+
+  #[tokio::test]
+  async fn a_close_is_acted_on_also_when_its_notice_was_lost() {
+    let (close_tx, close_rx) = broadcast::channel(1);
+    for widget_id in ["widget-1", "widget-2", "widget-3"] {
+      close_tx.send(widget_id.to_string()).unwrap();
+    }
+    drop(close_tx);
+    let stops = std::cell::Cell::new(0);
+
+    on_widgets_closed(close_rx, || {
+      stops.set(stops.get() + 1);
+      async {}
+    })
+    .await;
+
+    assert!(stops.get() > 0);
+  }
+
+  #[test]
+  fn a_process_runs_on_unless_the_widget_says_otherwise() {
+    let read = serde_json::from_value::<SpawnOptions>;
+
+    let unsaid =
+      read(serde_json::json!({ "cwd": "C:/", "clearEnv": true })).unwrap();
+    assert!(!unsaid.stop_with_widget);
+    assert_eq!(unsaid.command.cwd, Some("C:/".into()));
+    assert!(unsaid.command.clear_env);
+
+    let said = read(
+      serde_json::json!({ "stopWithWidget": true, "encoding": "raw" }),
+    )
+    .unwrap();
+    assert!(said.stop_with_widget);
+    assert_eq!(said.command.encoding, shell_util::Encoding::Raw);
+  }
+
+  /// The calls that only run in the whole app.
+  #[test]
+  fn the_app_stops_helpers_on_a_close_and_on_exit() {
+    let main = include_str!("main.rs");
+    let exit = main.split("RunEvent::Exit =>").nth(1).unwrap();
+    assert!(exit.split('}').next().unwrap().contains(".stop_with_app()"));
+    assert!(main.contains("shell_state.watch_widget_closes();"));
+
+    let shell_state = include_str!("shell_state.rs");
+    let on_exit = shell_state.split("pub fn stop_with_app(").nth(1);
+    let on_exit = on_exit.unwrap().split("\n  }").next().unwrap();
+    assert!(on_exit.contains(".stop_with_widgets(|_| true)"));
+
+    let spawn = shell_state.split("pub async fn spawn(").nth(1).unwrap();
+    let insert = spawn.find(".insert(").unwrap();
+    let check = spawn.find("stop_with_closed_widgets(").unwrap();
+    assert!(insert < check && check < spawn.find("Ok(pid)").unwrap());
   }
 
   #[test]

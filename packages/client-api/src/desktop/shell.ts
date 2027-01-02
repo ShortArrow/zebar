@@ -3,6 +3,7 @@ import {
   desktopCommands,
   type ShellCommandOptions,
   type ShellExecOutput,
+  type ShellSpawnOptions,
 } from './desktop-commands';
 import { spawnWithEvents, type ShellEmission } from './shell-events';
 
@@ -46,6 +47,9 @@ export async function shellExec<
  * // Interacting with the process.
  * ping.write('Hello, world!');
  * ping.kill();
+ *
+ * // A helper that is of no use without the widget.
+ * await zebar.shellSpawn('my-helper', [], { stopWithWidget: true });
  * ```
  *
  * @param {string} command - Path to program executable, or program name
@@ -59,7 +63,7 @@ export async function shellSpawn<
 >(
   program: string,
   args?: string | string[],
-  options?: ShellCommandOptions,
+  options?: ShellSpawnOptions,
 ): Promise<ShellProcess<TOutput>> {
   const spawned = await spawnWithEvents<TOutput>(
     callback =>
