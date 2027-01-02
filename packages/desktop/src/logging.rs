@@ -1,13 +1,17 @@
 use std::{io, path::Path};
 
-use tracing::{info, Level};
+use tracing::{info, level_filters::LevelFilter, Level, Subscriber};
 use tracing_subscriber::{
-  fmt::{self, writer::MakeWriterExt, MakeWriter},
+  fmt::{self, MakeWriter},
   layer::SubscriberExt,
+  util::SubscriberInitExt,
+  Layer,
 };
 
+use crate::repeat_limit::ErrorsOnceAMinute;
+
 /// Logs to stdout from `stdout_level` up, and errors to `errors.log` in
-/// `config_dir` as well.
+/// `config_dir` as well, equal ones once a minute.
 pub fn setup_logging(
   stdout_level: Level,
   config_dir: &Path,
@@ -23,23 +27,114 @@ pub fn setup_logging(
   Ok(())
 }
 
-/// Makes the two outputs the ones of the whole process. Fails if the
-/// process has its outputs already.
+/// Makes the two outputs the ones of the whole process, for records of the
+/// `log` crate too, which most libraries write. Fails if the process has
+/// its outputs already.
 fn install(
   stdout_level: Level,
   stdout: impl for<'a> MakeWriter<'a> + Send + Sync + 'static,
   error_log: impl for<'a> MakeWriter<'a> + Send + Sync + 'static,
 ) -> anyhow::Result<()> {
-  let subscriber = tracing_subscriber::registry()
+  subscriber(stdout_level, stdout, error_log).try_init()?;
+
+  Ok(())
+}
+
+fn subscriber(
+  stdout_level: Level,
+  stdout: impl for<'a> MakeWriter<'a> + Send + Sync + 'static,
+  error_log: impl for<'a> MakeWriter<'a> + Send + Sync + 'static,
+) -> impl Subscriber + Send + Sync {
+  tracing_subscriber::registry()
     .with(
-      fmt::Layer::new().with_writer(stdout.with_max_level(stdout_level)),
+      fmt::Layer::new()
+        .with_writer(stdout)
+        .with_filter(LevelFilter::from_level(stdout_level)),
     )
     .with(
       fmt::Layer::new()
-        .with_writer(error_log.with_max_level(Level::ERROR)),
-    );
+        .with_writer(error_log)
+        .with_filter(ErrorsOnceAMinute::default()),
+    )
+}
 
-  tracing::subscriber::set_global_default(subscriber)?;
+#[cfg(test)]
+mod tests {
+  use std::{
+    io::{self, Write},
+    sync::{Arc, Mutex},
+  };
 
-  Ok(())
+  use tracing::Level;
+  use tracing_subscriber::fmt::MakeWriter;
+
+  use super::{install, subscriber};
+
+  #[derive(Clone, Default)]
+  struct CapturedLog(Arc<Mutex<Vec<u8>>>);
+
+  impl CapturedLog {
+    /// Number of times that `text` was written.
+    fn count_of(&self, text: &str) -> usize {
+      String::from_utf8_lossy(&self.0.lock().unwrap())
+        .matches(text)
+        .count()
+    }
+  }
+
+  impl Write for CapturedLog {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+      self.0.lock().unwrap().extend_from_slice(buf);
+      Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+      Ok(())
+    }
+  }
+
+  impl<'a> MakeWriter<'a> for CapturedLog {
+    type Writer = CapturedLog;
+
+    fn make_writer(&'a self) -> Self::Writer {
+      self.clone()
+    }
+  }
+
+  /// The only test that may call `install`, since a process takes its
+  /// outputs once.
+  #[test]
+  fn errors_of_the_app_and_of_libraries_reach_the_error_log() {
+    let error_log = CapturedLog::default();
+    install(Level::INFO, CapturedLog::default(), error_log.clone())
+      .unwrap();
+
+    tracing::error!("an error of the app");
+    log::error!("an error of a library");
+    log::warn!("a warning of a library");
+
+    assert_eq!(error_log.count_of("an error of the app"), 1);
+    assert_eq!(error_log.count_of("an error of a library"), 1);
+    assert_eq!(error_log.count_of("a warning of a library"), 0);
+  }
+
+  #[test]
+  fn equal_errors_in_a_row_are_one_line_of_the_error_log() {
+    let stdout = CapturedLog::default();
+    let error_log = CapturedLog::default();
+    let outputs =
+      subscriber(Level::INFO, stdout.clone(), error_log.clone());
+
+    tracing::subscriber::with_default(outputs, || {
+      for _ in 0..470 {
+        tracing::error!("the browser is gone");
+        tracing::error!(widget = 1, "the widget is gone");
+      }
+      tracing::error!(widget = 2, "the widget is gone");
+    });
+
+    assert_eq!(error_log.count_of("the browser is gone"), 1);
+    assert_eq!(error_log.count_of("the widget is gone"), 2);
+    assert_eq!(stdout.count_of("the browser is gone"), 470);
+  }
 }

@@ -50,6 +50,7 @@ mod pack_data_dirs;
 mod pack_set;
 mod providers;
 mod publish;
+mod repeat_limit;
 mod shell_state;
 mod sys_tray;
 mod widget_factory;

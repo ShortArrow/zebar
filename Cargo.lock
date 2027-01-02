@@ -7488,6 +7488,7 @@ dependencies = [
  "flate2",
  "globset",
  "komorebi-util",
+ "log",
  "netdev",
  "regex",
  "reqwest 0.12.28",
