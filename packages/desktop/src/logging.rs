@@ -61,7 +61,9 @@ fn subscriber(
 #[cfg(test)]
 mod tests {
   use std::{
+    env,
     io::{self, Write},
+    process::Command,
     sync::{Arc, Mutex},
   };
 
@@ -101,10 +103,36 @@ mod tests {
     }
   }
 
-  /// The only test that may call `install`, since a process takes its
-  /// outputs once.
+  /// Runs the test named `name` of this module in a process of its own.
+  /// Returns whether this is that process.
+  fn is_alone(name: &str) -> bool {
+    const ALONE: &str = "ZEBAR_TEST_ALONE";
+
+    if env::var_os(ALONE).is_some() {
+      return true;
+    }
+
+    let output = Command::new(env::current_exe().unwrap())
+      .args(["--exact", &format!("logging::tests::{name}")])
+      .env(ALONE, "1")
+      .output()
+      .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+
+    assert!(output.status.success(), "{text}");
+    assert!(text.contains("1 passed"), "{text}");
+    false
+  }
+
+  /// A process takes its outputs once, and the asset server of other tests
+  /// takes those of the `log` crate.
   #[test]
   fn errors_of_the_app_and_of_libraries_reach_the_error_log() {
+    if !is_alone("errors_of_the_app_and_of_libraries_reach_the_error_log")
+    {
+      return;
+    }
+
     let error_log = CapturedLog::default();
     install(Level::INFO, CapturedLog::default(), error_log.clone())
       .unwrap();
