@@ -710,7 +710,14 @@ impl WidgetFactory {
         )
         .await
       {
-        tracing::error!("Failed to start widget on startup: {:?}", err);
+        tracing::error!(
+          "{}",
+          startup_failure(
+            &startup_config.pack,
+            &startup_config.widget,
+            &err
+          )
+        );
       }
     }
 
@@ -1295,6 +1302,17 @@ impl WidgetFactory {
   }
 }
 
+/// Returns the error to log for a widget that failed to open on startup.
+fn startup_failure(
+  pack_id: &str,
+  widget_name: &str,
+  err: &anyhow::Error,
+) -> String {
+  format!(
+    "Failed to start widget '{widget_name}' of pack '{pack_id}' on startup: {err:?}"
+  )
+}
+
 /// Runs `launch` for each item in order. A failure does not stop the
 /// items after it.
 ///
@@ -1433,6 +1451,17 @@ mod tests {
 
   fn read_cache(cache_dir: &Path, pack_id: &str) -> Option<String> {
     fs::read_to_string(cache_dir.join(pack_id).join("data")).ok()
+  }
+
+  /// errors.log leaves out an error equal to one of the last minute.
+  #[test]
+  fn widgets_that_fail_alike_on_startup_have_errors_of_their_own() {
+    let err = anyhow::anyhow!("no window");
+    let clock = startup_failure("bar", "clock", &err);
+
+    assert!(clock.contains("no window"), "{clock}");
+    assert_ne!(clock, startup_failure("bar", "volume", &err));
+    assert_ne!(clock, startup_failure("dock", "clock", &err));
   }
 
   #[test]
