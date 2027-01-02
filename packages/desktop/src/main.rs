@@ -1,7 +1,7 @@
 // Prevent additional console window on Windows in release mode.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::{env, path::Path, sync::Arc};
+use std::{env, sync::Arc};
 
 use anyhow::Context;
 use clap::Parser;
@@ -11,10 +11,6 @@ use tauri::{
 };
 use tokio::{sync::mpsc, task};
 use tracing::{error, info, Level};
-use tracing_subscriber::{
-  fmt::{self, writer::MakeWriterExt},
-  layer::SubscriberExt,
-};
 
 #[cfg(target_os = "windows")]
 use crate::common::windows::WindowExtWindows;
@@ -22,6 +18,7 @@ use crate::{
   app_settings::AppSettings,
   asset_server::ensure_asset_server,
   cli::{Cli, CliCommand, MonitorType, QueryArgs},
+  logging::setup_logging,
   marketplace_installer::MarketplaceInstaller,
   monitor_state::MonitorState,
   providers::{ProviderEmission, ProviderManager},
@@ -46,6 +43,7 @@ mod common;
 mod config_migration;
 #[cfg(test)]
 mod ipc_acl_tests;
+mod logging;
 mod marketplace_installer;
 mod monitor_state;
 mod pack_data_dirs;
@@ -177,7 +175,11 @@ async fn start_app(app: &mut tauri::App, cli: Cli) -> anyhow::Result<()> {
       .context("Unable to get home directory.")?,
   );
 
-  setup_logging(&cli, &config_dir)?;
+  let log_level = match cli.command() {
+    CliCommand::Startup(args) => args.verbosity.level(),
+    _ => Level::INFO,
+  };
+  setup_logging(log_level, &config_dir)?;
 
   // Initialize `AppSettings` in Tauri state.
   let app_settings = Arc::new(AppSettings::new(app.handle(), config_dir)?);
@@ -437,37 +439,6 @@ async fn open_widgets_by_cli_command(
   if let Err(err) = res {
     error!("Failed to open widgets: {:?}", err);
   }
-
-  Ok(())
-}
-
-/// Initialize logging with the verbosity level specified in the CLI args.
-///
-/// Error logs are saved to `~/.glzr/zebar/errors.log`.
-fn setup_logging(cli: &Cli, config_dir: &Path) -> anyhow::Result<()> {
-  let log_level = match cli.command() {
-    CliCommand::Startup(args) => args.verbosity.level(),
-    _ => Level::INFO,
-  };
-
-  let error_writer =
-    tracing_appender::rolling::never(config_dir, "errors.log");
-
-  let subscriber = tracing_subscriber::registry()
-    .with(
-      // Output to stdout with specified verbosity level.
-      fmt::Layer::new()
-        .with_writer(std::io::stdout.with_max_level(log_level)),
-    )
-    .with(
-      // Output to error log file.
-      fmt::Layer::new()
-        .with_writer(error_writer.with_max_level(Level::ERROR)),
-    );
-
-  tracing::subscriber::set_global_default(subscriber)?;
-
-  info!("Starting with log level {:?}.", log_level.to_string());
 
   Ok(())
 }
