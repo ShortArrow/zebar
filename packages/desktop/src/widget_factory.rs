@@ -27,7 +27,7 @@ use crate::common::macos::WindowExtMacOs;
 #[cfg(target_os = "windows")]
 use crate::common::windows::{remove_app_bar, WindowExtWindows};
 use crate::{
-  app_settings::AppSettings,
+  app_settings::{AppSettings, StartupConfig},
   asset_server::create_init_url,
   common::PathExt,
   monitor_state::{Monitor, MonitorState},
@@ -705,12 +705,12 @@ impl WidgetFactory {
         .start_widget_by_id(
           &startup_config.pack,
           &startup_config.widget,
-          &WidgetOpenOptions::Preset(startup_config.preset),
+          &WidgetOpenOptions::Preset(startup_config.preset.clone()),
           false,
         )
         .await
       {
-        tracing::error!("Failed to start widget on startup: {:?}", err);
+        tracing::error!("{}", startup_failure(&startup_config, &err));
       }
     }
 
@@ -1295,6 +1295,22 @@ impl WidgetFactory {
   }
 }
 
+/// Returns the error to log for a widget that failed to open on startup.
+fn startup_failure(
+  startup_config: &StartupConfig,
+  err: &anyhow::Error,
+) -> String {
+  let StartupConfig {
+    pack,
+    widget,
+    preset,
+  } = startup_config;
+
+  format!(
+    "Failed to start widget '{widget}' of pack '{pack}' with preset '{preset}' on startup: {err:?}"
+  )
+}
+
 /// Runs `launch` for each item in order. A failure does not stop the
 /// items after it.
 ///
@@ -1433,6 +1449,26 @@ mod tests {
 
   fn read_cache(cache_dir: &Path, pack_id: &str) -> Option<String> {
     fs::read_to_string(cache_dir.join(pack_id).join("data")).ok()
+  }
+
+  /// errors.log leaves out an error equal to one of the last minute.
+  #[test]
+  fn widgets_that_fail_alike_on_startup_have_errors_of_their_own() {
+    let err = anyhow::anyhow!("no window");
+    let failure = |pack: &str, widget: &str, preset: &str| {
+      let startup_config = StartupConfig {
+        pack: pack.into(),
+        widget: widget.into(),
+        preset: preset.into(),
+      };
+      startup_failure(&startup_config, &err)
+    };
+    let clock = failure("bar", "clock", "left");
+
+    assert!(clock.contains("no window"), "{clock}");
+    assert_ne!(clock, failure("dock", "clock", "left"));
+    assert_ne!(clock, failure("bar", "volume", "left"));
+    assert_ne!(clock, failure("bar", "clock", "right"));
   }
 
   #[test]
