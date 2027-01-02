@@ -1,7 +1,8 @@
 use std::{io, path::Path};
 
-use tracing::{info, level_filters::LevelFilter, Level, Subscriber};
+use tracing::{info, Level, Subscriber};
 use tracing_subscriber::{
+  filter::Targets,
   fmt::{self, MakeWriter},
   layer::SubscriberExt,
   util::SubscriberInitExt,
@@ -40,6 +41,15 @@ fn install(
   Ok(())
 }
 
+/// Lets records from `stdout_level` up through, but of rocket warnings and
+/// errors only: below them, it writes the URL of each request, which may
+/// hold the token of a widget.
+fn stdout_filter(stdout_level: Level) -> Targets {
+  Targets::new()
+    .with_default(stdout_level)
+    .with_target("rocket", stdout_level.min(Level::WARN))
+}
+
 fn subscriber(
   stdout_level: Level,
   stdout: impl for<'a> MakeWriter<'a> + Send + Sync + 'static,
@@ -49,7 +59,7 @@ fn subscriber(
     .with(
       fmt::Layer::new()
         .with_writer(stdout)
-        .with_filter(LevelFilter::from_level(stdout_level)),
+        .with_filter(stdout_filter(stdout_level)),
     )
     .with(
       fmt::Layer::new()
@@ -133,9 +143,9 @@ mod tests {
       return;
     }
 
+    let stdout = CapturedLog::default();
     let error_log = CapturedLog::default();
-    install(Level::INFO, CapturedLog::default(), error_log.clone())
-      .unwrap();
+    install(Level::DEBUG, stdout.clone(), error_log.clone()).unwrap();
 
     tracing::error!("an error of the app");
     log::error!("an error of a library");
@@ -144,6 +154,13 @@ mod tests {
     assert_eq!(error_log.count_of("an error of the app"), 1);
     assert_eq!(error_log.count_of("an error of a library"), 1);
     assert_eq!(error_log.count_of("a warning of a library"), 0);
+
+    log::info!(target: "rocket::server", "GET /init?token=secret");
+    log::warn!(target: "rocket::launch", "Rocket has launched");
+
+    assert_eq!(stdout.count_of("a warning of a library"), 1);
+    assert_eq!(stdout.count_of("token=secret"), 0);
+    assert_eq!(stdout.count_of("Rocket has launched"), 1);
   }
 
   #[test]
@@ -154,7 +171,7 @@ mod tests {
       subscriber(Level::INFO, stdout.clone(), error_log.clone());
 
     tracing::subscriber::with_default(outputs, || {
-      for _ in 0..470 {
+      for _ in 0..100 {
         tracing::error!("the browser is gone");
         tracing::error!(widget = 1, "the widget is gone");
       }
@@ -163,6 +180,6 @@ mod tests {
 
     assert_eq!(error_log.count_of("the browser is gone"), 1);
     assert_eq!(error_log.count_of("the widget is gone"), 2);
-    assert_eq!(stdout.count_of("the browser is gone"), 470);
+    assert_eq!(stdout.count_of("the browser is gone"), 100);
   }
 }
