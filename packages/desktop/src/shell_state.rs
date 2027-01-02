@@ -7,11 +7,11 @@ use std::{
 use anyhow::{bail, Context};
 use serde::{Deserialize, Serialize, Serializer};
 use shell_util::{
-  Buffer, ChildProcess, ChildProcessEvent, CommandOptions, ProcessId,
-  Shell, ShellExecOutput,
+  Buffer, ChildKiller, ChildProcess, ChildProcessEvent, CommandOptions,
+  ProcessId, Shell, ShellExecOutput,
 };
 use tauri::{AppHandle, Emitter};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 
 use crate::widget_factory::{WidgetFactory, WidgetState};
 
@@ -21,8 +21,7 @@ pub struct ProcessHandle {
   /// Pack of the widget that started the process.
   pack_id: String,
   write_tx: mpsc::UnboundedSender<Buffer>,
-  kill_tx: oneshot::Sender<()>,
-  _event_task: tokio::task::JoinHandle<()>,
+  killer: ChildKiller,
 }
 
 /// The running processes that widgets have started.
@@ -73,8 +72,7 @@ impl StartedProcesses {
     self.check_owner(pack_id, pid)?;
 
     if let Some(handle) = self.0.remove(&pid) {
-      // Sending only fails if the process has already ended.
-      let _ = handle.kill_tx.send(());
+      handle.killer.kill()?;
     }
 
     Ok(())
@@ -82,15 +80,13 @@ impl StartedProcesses {
 }
 
 /// Hands the events of `child` to `emit`, and passes on what widgets write
-/// to it and their request to stop it, until the process has ended.
+/// to it, until the process has ended.
 async fn run_process(
   mut child: ChildProcess,
   mut write_rx: mpsc::UnboundedReceiver<Buffer>,
-  mut kill_rx: oneshot::Receiver<()>,
   emit: impl Fn(ChildProcessEvent),
 ) {
   let (stdin_tx, mut stdin_error_rx) = spawn_stdin_writer(&mut child);
-  let mut is_stopped = false;
 
   loop {
     tokio::select! {
@@ -107,15 +103,6 @@ async fn run_process(
 
       Some(err) = stdin_error_rx.recv() => {
         emit(ChildProcessEvent::Error(format!("Write error: {}", err)));
-      }
-
-      // Kill the process when signal is received.
-      _ = &mut kill_rx, if !is_stopped => {
-        is_stopped = true;
-
-        if let Err(err) = child.kill() {
-          emit(ChildProcessEvent::Error(format!("Kill error: {}", err)));
-        }
       }
     }
   }
@@ -264,27 +251,24 @@ impl ShellState {
     let widget_id = widget_id.to_string();
     let pid = child.pid();
 
-    // Create channels for write and kill signals.
+    let killer = child.killer();
     let (write_tx, write_rx) = mpsc::unbounded_channel::<Buffer>();
-    let (kill_tx, kill_rx) = oneshot::channel();
 
     // Set up event handling.
-    let event_task =
-      tokio::spawn(run_process(child, write_rx, kill_rx, move |event| {
-        let _ = app_handle.emit_to(
-          widget_id.clone(),
-          "shell-emit",
-          ShellEmission { pid, event },
-        );
-      }));
+    tokio::spawn(run_process(child, write_rx, move |event| {
+      let _ = app_handle.emit_to(
+        widget_id.clone(),
+        "shell-emit",
+        ShellEmission { pid, event },
+      );
+    }));
 
     self.children.lock().unwrap().0.insert(
       pid,
       ProcessHandle {
         pack_id: widget.pack_id,
         write_tx,
-        kill_tx,
-        _event_task: event_task,
+        killer,
       },
     );
 
@@ -377,24 +361,66 @@ impl Drop for ShellState {
     let mut children = self.children.lock().unwrap();
 
     for (_, child) in children.0.drain() {
-      let _ = child.kill_tx.send(());
+      let _ = child.killer.kill();
     }
   }
 }
 
 #[cfg(test)]
 mod tests {
-  use super::*;
+  use std::time::{Duration, Instant};
 
-  type Receivers =
-    (mpsc::UnboundedReceiver<Buffer>, oneshot::Receiver<()>);
+  use super::*;
 
   const PID: ProcessId = 42;
 
+  /// Starts a command that runs for a while and does not read its input.
+  fn start_long_command() -> ChildProcess {
+    #[cfg(windows)]
+    let (program, args) = ("ping", ["-n", "20", "127.0.0.1"].as_slice());
+    #[cfg(not(windows))]
+    let (program, args) = ("sleep", ["20"].as_slice());
+
+    Shell::spawn(program, args, &CommandOptions::default()).unwrap()
+  }
+
+  /// Whether `child` ends well before it would have ended by itself.
+  fn is_stopped(child: &mut ChildProcess) -> bool {
+    let until = Instant::now() + Duration::from_secs(8);
+
+    while Instant::now() < until {
+      match child.events().try_recv() {
+        Ok(ChildProcessEvent::Terminated(_)) => return true,
+        Ok(_) => {}
+        Err(_) => std::thread::sleep(Duration::from_millis(20)),
+      }
+    }
+
+    false
+  }
+
+  /// Whether `child` is still running after a moment.
+  fn is_running(child: &mut ChildProcess) -> bool {
+    std::thread::sleep(Duration::from_millis(500));
+
+    while let Ok(event) = child.events().try_recv() {
+      if matches!(event, ChildProcessEvent::Terminated(_)) {
+        return false;
+      }
+      std::thread::sleep(Duration::from_millis(20));
+    }
+
+    true
+  }
+
   /// A process that a widget of the pack `timer` started.
-  fn started_by_timer() -> (StartedProcesses, Receivers) {
+  fn started_by_timer() -> (
+    StartedProcesses,
+    mpsc::UnboundedReceiver<Buffer>,
+    ChildProcess,
+  ) {
     let (write_tx, write_rx) = mpsc::unbounded_channel();
-    let (kill_tx, kill_rx) = oneshot::channel();
+    let child = start_long_command();
     let mut processes = StartedProcesses::default();
 
     processes.0.insert(
@@ -402,98 +428,93 @@ mod tests {
       ProcessHandle {
         pack_id: "timer".into(),
         write_tx,
-        kill_tx,
-        _event_task: tokio::spawn(async {}),
+        killer: child.killer(),
       },
     );
 
-    (processes, (write_rx, kill_rx))
+    (processes, write_rx, child)
   }
 
   fn text(text: &str) -> Buffer {
     Buffer::Text(text.into())
   }
 
-  #[tokio::test]
-  async fn a_widget_writes_to_a_process_of_its_pack() {
-    let (processes, (mut write_rx, _kill_rx)) = started_by_timer();
+  #[test]
+  fn a_widget_writes_to_a_process_of_its_pack() {
+    let (processes, mut write_rx, _child) = started_by_timer();
 
     processes.write("timer", PID, text("hi")).unwrap();
 
     assert_eq!(write_rx.try_recv(), Ok(text("hi")));
   }
 
-  #[tokio::test]
-  async fn a_widget_cannot_write_to_a_process_of_another_pack() {
-    let (processes, (mut write_rx, _kill_rx)) = started_by_timer();
+  #[test]
+  fn a_widget_cannot_write_to_a_process_of_another_pack() {
+    let (processes, mut write_rx, _child) = started_by_timer();
 
     assert!(processes.write("other", PID, text("hi")).is_err());
     assert!(write_rx.try_recv().is_err());
   }
 
-  #[tokio::test]
-  async fn a_widget_stops_a_process_of_its_pack() {
-    let (mut processes, (_write_rx, mut kill_rx)) = started_by_timer();
+  #[test]
+  fn a_widget_stops_a_process_of_its_pack() {
+    let (mut processes, _write_rx, mut child) = started_by_timer();
 
     processes.kill("timer", PID).unwrap();
 
-    assert_eq!(kill_rx.try_recv(), Ok(()));
+    assert!(is_stopped(&mut child));
   }
 
-  #[tokio::test]
-  async fn a_widget_cannot_stop_a_process_of_another_pack() {
-    let (mut processes, (_write_rx, mut kill_rx)) = started_by_timer();
+  #[test]
+  fn a_widget_cannot_stop_a_process_of_another_pack() {
+    let (mut processes, _write_rx, mut child) = started_by_timer();
 
     assert!(processes.kill("other", PID).is_err());
-    assert_eq!(
-      kill_rx.try_recv(),
-      Err(oneshot::error::TryRecvError::Empty)
-    );
+    assert!(is_running(&mut child));
 
     // The pack that started it can still stop it.
     processes.kill("timer", PID).unwrap();
-    assert_eq!(kill_rx.try_recv(), Ok(()));
+    assert!(is_stopped(&mut child));
   }
 
-  #[tokio::test]
-  async fn a_process_that_is_not_there_is_no_failure() {
-    let (mut processes, _receivers) = started_by_timer();
+  #[test]
+  fn a_process_that_is_not_there_is_no_failure() {
+    let (mut processes, _write_rx, _child) = started_by_timer();
 
     assert!(processes.write("timer", PID + 1, text("hi")).is_ok());
     assert!(processes.kill("timer", PID + 1).is_ok());
   }
 
-  /// A command that runs for a while and does not read its input.
+  /// A command whose events are handed on by `run_process`.
   struct Running {
     write_tx: mpsc::UnboundedSender<Buffer>,
-    kill_tx: oneshot::Sender<()>,
+    killer: ChildKiller,
     event_rx: mpsc::UnboundedReceiver<ChildProcessEvent>,
   }
 
   impl Running {
     fn start() -> Self {
-      #[cfg(windows)]
-      let (program, args) = ("ping", ["-n", "20", "127.0.0.1"].as_slice());
-      #[cfg(not(windows))]
-      let (program, args) = ("sleep", ["20"].as_slice());
-
-      Self::start_program(program, args)
+      Self::hand_on(start_long_command())
     }
 
     fn start_program(program: &str, args: &[&str]) -> Self {
-      let child =
-        Shell::spawn(program, args, &CommandOptions::default()).unwrap();
+      Self::hand_on(
+        Shell::spawn(program, args, &CommandOptions::default()).unwrap(),
+      )
+    }
+
+    fn hand_on(child: ChildProcess) -> Self {
+      let killer = child.killer();
       let (write_tx, write_rx) = mpsc::unbounded_channel();
-      let (kill_tx, kill_rx) = oneshot::channel();
       let (event_tx, event_rx) = mpsc::unbounded_channel();
 
-      tokio::spawn(run_process(child, write_rx, kill_rx, move |event| {
+      tokio::spawn(run_process(child, write_rx, move |event| {
         let _ = event_tx.send(event);
       }));
 
       Self {
         write_tx,
-        kill_tx,
+        killer,
         event_rx,
       }
     }
@@ -501,7 +522,7 @@ mod tests {
     /// Stops the command and returns whether its end was told well before
     /// it would have ended by itself.
     async fn stop_is_told(mut self) -> bool {
-      self.kill_tx.send(()).unwrap();
+      self.killer.kill().unwrap();
 
       let end = async {
         while let Some(event) = self.event_rx.recv().await {
@@ -512,7 +533,7 @@ mod tests {
         false
       };
 
-      tokio::time::timeout(std::time::Duration::from_secs(8), end)
+      tokio::time::timeout(Duration::from_secs(8), end)
         .await
         .unwrap_or(false)
     }
@@ -529,7 +550,7 @@ mod tests {
 
     // More than the pipe to the process holds.
     running.write_tx.send(text(&"x".repeat(1 << 20))).unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
 
     assert!(running.stop_is_told().await);
   }
@@ -554,25 +575,31 @@ mod tests {
       }
     };
     let _ =
-      tokio::time::timeout(std::time::Duration::from_secs(8), read_output)
-        .await;
+      tokio::time::timeout(Duration::from_secs(8), read_output).await;
 
     assert!(output.contains("got hello"), "{output}");
   }
 
-  #[tokio::test]
-  async fn writing_to_a_process_that_has_ended_is_no_failure() {
-    let (processes, (write_rx, _kill_rx)) = started_by_timer();
+  #[test]
+  fn writing_to_a_process_that_has_ended_is_no_failure() {
+    let (processes, write_rx, _child) = started_by_timer();
     drop(write_rx);
 
     assert!(processes.write("timer", PID, text("hi")).is_ok());
   }
 
-  #[tokio::test]
-  async fn stopping_a_process_that_has_ended_is_no_failure() {
-    let (mut processes, (_write_rx, kill_rx)) = started_by_timer();
-    drop(kill_rx);
+  #[test]
+  fn stopping_a_process_that_has_ended_is_no_failure() {
+    let (mut processes, _write_rx, mut child) = started_by_timer();
+    child.kill().unwrap();
+    assert!(is_stopped(&mut child));
 
+    assert!(processes.kill("timer", PID).is_ok());
+
+    // Also once nothing is left of it.
+    let (mut processes, _write_rx, child) = started_by_timer();
+    child.kill().unwrap();
+    drop(child);
     assert!(processes.kill("timer", PID).is_ok());
   }
 

@@ -5,7 +5,7 @@ use std::os::windows::process::CommandExt;
 use std::{
   ffi::OsStr,
   process::{Command, Stdio},
-  sync::{Arc, RwLock},
+  sync::{Arc, RwLock, Weak},
   thread::spawn,
 };
 
@@ -127,6 +127,12 @@ impl ChildProcess {
     Ok(())
   }
 
+  /// Returns a handle that can kill the child process while the
+  /// `ChildProcess` is owned elsewhere.
+  pub fn killer(&self) -> ChildKiller {
+    ChildKiller(Arc::downgrade(&self.inner))
+  }
+
   /// Returns the child process' pid.
   pub fn pid(&self) -> u32 {
     self.inner.id()
@@ -135,6 +141,25 @@ impl ChildProcess {
   /// Returns a channel of events from the child process.
   pub fn events(&mut self) -> &mut mpsc::Receiver<ChildProcessEvent> {
     &mut self.rx
+  }
+}
+
+/// Handle for killing a child process that is owned elsewhere.
+///
+/// Does not keep the resources of a child process that has ended.
+#[derive(Debug)]
+pub struct ChildKiller(Weak<SharedChild>);
+
+impl ChildKiller {
+  /// Sends a kill signal to the child process before it returns.
+  ///
+  /// Does nothing if the child process has ended.
+  pub fn kill(&self) -> crate::Result<()> {
+    if let Some(child) = self.0.upgrade() {
+      child.kill()?;
+    }
+
+    Ok(())
   }
 }
 
