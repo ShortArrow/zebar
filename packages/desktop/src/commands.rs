@@ -13,7 +13,7 @@ use crate::{
     ProviderConfig, ProviderFunction, ProviderFunctionResponse,
     ProviderManager,
   },
-  shell_state::{ShellCommandArgs, ShellState},
+  shell_state::{ShellCommandArgs, ShellState, SpawnOptions},
   widget_factory::{WidgetFactory, WidgetOpenOptions, WidgetState},
   widget_pack::{
     CreateWidgetConfigArgs, CreateWidgetPackArgs, UpdateWidgetPackArgs,
@@ -303,7 +303,7 @@ pub async fn shell_exec(
 pub async fn shell_spawn(
   program: String,
   args: ShellCommandArgs,
-  options: shell_util::CommandOptions,
+  options: SpawnOptions,
   window: Window,
   shell_state: State<'_, ShellState>,
 ) -> anyhow::Result<shell_util::ProcessId, String> {
