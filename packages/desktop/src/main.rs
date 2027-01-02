@@ -37,6 +37,7 @@ use crate::{
 
 #[cfg(test)]
 mod app_commands;
+mod app_runtime;
 mod app_settings;
 mod asset_server;
 mod cli;
@@ -63,8 +64,11 @@ extern crate rocket;
 ///
 /// Conditionally starts Zebar or runs a CLI command based on the given
 /// subcommand.
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
+  app_runtime::run(run_app())
+}
+
+async fn run_app() -> anyhow::Result<()> {
   // Attach to parent console on Windows in release mode.
   #[cfg(all(windows, not(debug_assertions)))]
   {
