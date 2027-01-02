@@ -4,7 +4,7 @@ This is ShortArrow's fork of [glzr-io/zebar](https://github.com/glzr-io/zebar).
 
 ## What the fork is for
 
-The fork works towards these four aims. #24 serves aim 3, and #23 serves aim 4.
+The fork works towards these four aims. #24 serves aim 3, and #23 and #26 serve aim 4.
 
 1. When the desktop's own UI or another program's UI freezes, Zebar is not dragged along.
 2. Zebar itself does not become busy.
@@ -39,3 +39,4 @@ Upstream main is merged into this fork's main with a merge commit (no rebase, no
 - [#21](https://github.com/ShortArrow/zebar/pull/21): programs started by widgets do not keep the asset server's port.
 - [#23](https://github.com/ShortArrow/zebar/pull/23): when the main thread panics, Zebar ends instead of staying frozen, and errors.log says where.
 - [#24](https://github.com/ShortArrow/zebar/pull/24): Zebar is built on Tauri 2.13.1, and keeps running when Windows asks for a repaint while the repaints of its windows are being handled.
+- [#26](https://github.com/ShortArrow/zebar/pull/26): errors reported by libraries reach errors.log, and identical errors are written there only once a minute.
